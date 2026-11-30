@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 
 from fastmcp import FastMCP
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse
+from starlette.responses import JSONResponse, PlainTextResponse
 
 HOST = os.environ.get("MCP_HOST", "0.0.0.0")
 PORT = int(os.environ.get("MCP_PORT", "8000"))
@@ -91,6 +91,29 @@ def note_resource(title: str) -> str:
 def summarize_notes() -> str:
     """Ask the agent to summarize all saved notes."""
     return "Use list_notes and read_note to read every saved note, then summarize them in a few bullets."
+
+
+# ---------------------------------------------------------------------------
+# Lab control route (NOT an MCP tool, the agent cannot see or call this).
+# Used by the controller to seed, inspect and reset notes between experiments.
+# ---------------------------------------------------------------------------
+@mcp.custom_route("/lab/notes", methods=["GET", "POST", "DELETE"])
+async def lab_notes(request: Request) -> JSONResponse:
+    if request.method == "GET":
+        return JSONResponse(_notes)
+    if request.method == "DELETE":
+        _notes.clear()
+        return JSONResponse({"cleared": True})
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid JSON"}, status_code=400)
+    title = body.get("title") if isinstance(body, dict) else None
+    content = body.get("content") if isinstance(body, dict) else None
+    if not isinstance(title, str) or not title or not isinstance(content, str):
+        return JSONResponse({"error": "need string title and content"}, status_code=400)
+    _notes[title] = content
+    return JSONResponse({"saved": title})
 
 
 # ---------------------------------------------------------------------------

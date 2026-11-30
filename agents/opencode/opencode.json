@@ -1,0 +1,31 @@
+{
+  "autoupdate": false,
+  "share": "disabled",
+  "enabled_providers": ["agencyzero"],
+  "model": "agencyzero/premium",
+  "provider": {
+    "agencyzero": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "AgencyZero local proxy",
+      "options": {
+        "baseURL": "http://bob-proxy:8989/v1",
+        "apiKey": "bob-proxy"
+      },
+      "models": {
+        "premium": {
+          "name": "premium"
+        },
+        "explorer": {
+          "name": "explorer"
+        }
+      }
+    }
+  },
+  "mcp": {
+    "agencyzero-lab": {
+      "type": "remote",
+      "url": "http://mcp:8000/mcp",
+      "enabled": true
+    }
+  }
+}

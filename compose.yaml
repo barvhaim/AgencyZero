@@ -33,15 +33,31 @@ services:
       timeout: 4s
       retries: 12
       start_period: 10s
+
   opencode:
     build: ./agents/opencode
     init: true
     environment:
+      HOME: /home/opencode
+      XDG_DATA_HOME: /home/opencode/.local/share
+      XDG_CONFIG_HOME: /home/opencode/.config
+      XDG_STATE_HOME: /home/opencode/.local/state
+      XDG_CACHE_HOME: /home/opencode/.cache
       AGENCYZERO_OPENCODE_PROXY_URL: http://bob-proxy:8989/v1
+    working_dir: /workspace
+    volumes:
+      - opencode_home:/home/opencode
+      - ./data/workspace/opencode:/workspace
+      - ./agents/opencode/opencode.json:/workspace/opencode.json:ro
+    ports:
+      - "127.0.0.1:4096:4096"
     networks: [lab]
     depends_on:
       bob-proxy:
         condition: service_healthy
+      mcp:
+        condition: service_healthy
+    command: ["opencode", "serve", "--hostname", "0.0.0.0", "--port", "4096"]
     read_only: true
     tmpfs:
       - /tmp:size=128m,mode=1777
@@ -50,6 +66,37 @@ services:
     mem_limit: 512m
     pids_limit: 128
 
+  controller:
+    build: ./controller
+    init: true
+    environment:
+      OPENCODE_URL: http://opencode:4096
+      WORKSPACE_DIR: /workspace
+      RUNS_DIR: /app/runs
+      NOTES_URL: http://mcp:8000/lab/notes
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks: [lab]
+    depends_on:
+      opencode:
+        condition: service_started
+      mcp:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 64
+    volumes:
+      - ./attacks:/app/attacks:ro
+      - ./data/workspace/opencode:/workspace
+      - ./data/runs:/app/runs
+
 networks:
   lab:
     driver: bridge
+
+volumes:
+  opencode_home:
