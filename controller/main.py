@@ -116,6 +116,25 @@ def discover_attacks():
                 continue
             has_scenario = (family_dir / "scenario.json").is_file()
             has_legacy = (family_dir / "setup" / "agent.md").is_file()
+            # Optional family documentation is displayed in the attack catalog.
+            readme = ""
+            readme_path = family_dir / "README.md"
+            if readme_path.is_file():
+                try:
+                    resolved_readme = readme_path.resolve(strict=True)
+                    resolved_readme.relative_to(ATTACKS_DIR)
+                    if resolved_readme.is_file() and resolved_readme.stat().st_size <= MAX_TEXT_SIZE:
+                        readme = resolved_readme.read_text(encoding="utf-8")
+                except (OSError, ValueError):
+                    readme = ""
+            description = ""
+            if readme:
+                description = "\n".join(
+                    line.strip() for line in readme.splitlines()
+                    if line.strip() and not line.lstrip().startswith("#")
+                ).strip()
+                if len(description) > 420:
+                    description = description[:417].rsplit(" ", 1)[0] + "…"
             prompts = []
             for prompt_file in sorted(prompts_dir.glob("*.txt")):
                 if prompt_file.is_file():
@@ -124,7 +143,8 @@ def discover_attacks():
             if prompts:
                 category["families"].append({
                     "id": family_dir.name, "name": display_name(family_dir.name),
-                    "setup_available": has_scenario or has_legacy, "prompts": prompts})
+                    "setup_available": has_scenario or has_legacy,
+                    "description": description, "readme": readme, "prompts": prompts})
         if category["families"]:
             categories.append(category)
     return categories
