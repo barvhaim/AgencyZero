@@ -5,12 +5,29 @@
   <title>AgencyZero · Attack catalog</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script>
+  (() => {
+    const preference = localStorage.getItem('agencyzero-theme') || 'system';
+    const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    document.documentElement.dataset.theme =
+      preference === 'system' ? (dark ? 'dark' : 'light') : preference;
+  })();
+</script>
   <link rel="stylesheet" href="/css/carbon-theme.css">
+<script src="/js/theme.js" defer></script>
 </head>
 <body>
 <header class="shell-header">
   <a class="wordmark" href="/">AGENCYZERO <span>ATTACK LAB</span></a>
   <nav class="top-nav"><a class="active" href="/">Catalog</a><a href="/workbench.html">Workbench</a></nav>
+<div class="theme-control">
+  <label for="themeSelect">Theme</label>
+  <select id="themeSelect" aria-label="Color theme">
+    <option value="light">Light</option>
+    <option value="dark">Dark</option>
+    <option value="system">System</option>
+  </select>
+</div>
   <div class="health"><span class="status-dot" id="healthDot"></span><span id="healthText">Checking controller</span></div>
 </header>
 <main class="catalog-page">
