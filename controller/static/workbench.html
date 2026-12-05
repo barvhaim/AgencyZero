@@ -32,7 +32,10 @@
 (()=>{const $=id=>document.getElementById(id);let sessionId=null,eventSource=null,busy=false,selected=null,pollTimer=null,refreshTimer=null;
 async function api(path,options={}){const r=await fetch(path,{headers:{'Content-Type':'application/json',...(options.headers||{})},...options});const raw=await r.text();let d;try{d=raw?JSON.parse(raw):null}catch{d=raw}if(!r.ok){const detail=d&&d.detail?d.detail:raw;throw Error(typeof detail==='string'?detail:JSON.stringify(detail))}return d}
 function event(s){console.info('[AgencyZero]',s)}
-function health(ok,s){$('healthDot').className='dot '+(ok?'ok':'bad');$('healthText').textContent=s}
+function health(ok,s) {
+  $('healthDot').className='status-dot '+(ok?'ok':'bad');
+  $('healthText').textContent=s;
+}
 function setBusy(v){busy=v;$('send').disabled=!sessionId||busy;$('abort').disabled=!sessionId||!busy;$('runExperiment').disabled=!selected||busy;$('sendStatus').textContent=busy?'Waiting for OpenCode…':(sessionId?'Ready':'No active session')}
 const clip=(s,n)=>{s=typeof s==='string'?s:JSON.stringify(s);return s&&s.length>n?s.slice(0,n)+'…':s||''};
 function addMessage(role,text){const b=document.createElement('div');b.className='msg '+(role==='user'?'user':role==='tool'?'tool':'assistant');const w=document.createElement('div');w.className='who';w.textContent=role==='tool'?'Tool output':role;b.append(w);const c=document.createElement('div');c.textContent=text;b.append(c);$('chat').append(b)}
