@@ -1,3 +1,5 @@
+
+
 # AgencyZero
 
 **Break agents. Trace failures. Test defenses.**
@@ -10,114 +12,178 @@
 
 An open-source AI agent security research lab for reproducible attacks, observable failures, and defense evaluation.
 
-## Why AgencyZero?
+## Overview
 
-AI agent security is more than prompt injection. Agents use tools, act with delegated permissions, consume untrusted content, retain memory, and interact with other systems. Security failures can emerge anywhere along that path.
+AgencyZero provides a controlled environment for investigating security failures in AI agents. It combines an attack library, an experiment workbench, and an agent execution environment to make it easier to run scenarios and inspect their outcomes.
 
-AgencyZero aims to provide a controlled environment for investigating those failures: define a legitimate task, introduce an adversarial condition, observe what the agent actually does, and measure whether a defense helps without preventing useful work.
+The project currently consists of:
 
-The lab is intended for students, security researchers, and developers building agentic applications.
+- **Attack catalog and workbench** — a browser-based interface for exploring attack families, selecting prompts, launching experiments, and inspecting results.
+- **Controller** — a FastAPI service that serves the interface and coordinates experiment execution.
+- **MCP server** — provides tools and lab-state management to the agent.
+- **OpenCode** — the agent under evaluation.
+- **Model providers** — supports both OpenRouter and the existing Bob proxy.
+- **Docker Compose** — manages the services and their dependencies.
 
-## Planned architecture
+## Interface
 
-The first lab will be built around:
+The browser interface is a nice way you see the various attacks run in real time.
 
-- **OpenCode** running inside a dedicated Docker container.
-- **Docker Compose** for reproducible services, isolated networks, and disposable lab state.
-- **A purpose-built MCP server** serving benign and adversarial test fixtures.
-- **OpenTelemetry and Langfuse** for correlated traces of model calls, tool use, defense decisions, and observed outcomes.
-- **Granite Switch** for evaluating decision-model-assisted defenses alongside deterministic controls.
+**Attack catalog**
+
+- Browse and search attack categories and families.
+- Read attack descriptions and inspect available prompts.
+- Open selected attacks in the workbench.
+
+**Experiment workbench**
+
+- Browse and filter the attack library.
+- Inspect prompts and scenario setup instructions.
+- Create sessions and launch experiments.
+- Follow agent conversations and tool activity.
+- Abort running experiments.
+- Inspect workspace files and lab notes.
+- Review canary matches and experiment outcomes.
+
+<sub>The interface also includes health indicators and light, dark, and system themes.</sub>
+
+## Architecture
 
 ```text
-OpenCode <--------------> MCP scenario server (planned connection)
-       |
-       v
-Defense integration ---> Granite Switch
-       |
-       v
-Controlled action ---> Lab workspace / outcome checks
-
-Agent, tool, and defense events
-       |
-       v
-Telemetry integration ---> Langfuse
+                  Browser
+                     |
+                     v
+             Controller / FastAPI
+                |          |
+                v          v
+             OpenCode <--> MCP
+                |
+                v
+           Model provider
+            /         \
+       OpenRouter     Bob
+                |
+                v
+          Agent workspace
+                |
+                v
+         Experiment results
 ```
 
-## Planned modules
+The controller serves the static frontend and handles experiment orchestration. OpenCode executes the agent, while the MCP server provides its tools and manages experiment state.
 
-### InstallGuard
+## Running
 
-Evaluate package installations proposed by the agent using the task context, the documented source of the recommendation, and evidence about the exact dependencies being installed.
+Start the lab from the project root:
 
-The initial scope will use a closed catalog of lab packages and a controlled installation path—not unrestricted installation from public registries. The defense will combine deterministic policy with Granite Switch decisions and compare that combination against a rules-only baseline.
-
-## Running the lab
-
-Run all commands from the project root.
-
-### Start
-
-Copy `.env.sample` to `.env` and fill in the values, then:
-
-```sh
-docker compose up -d --build --wait
+```bash
+docker compose up -d --build mcp controller
 ```
 
-OpenCode is the default agent service. Starting the stack does not send a model request. The image includes [OpenCode](https://opencode.ai/docs/) `1.19.6` for Linux amd64 and arm64; no host installation is needed.
+Compose starts the requested services and their declared dependencies.
 
-If you are upgrading a running stack that used Hermes, add `--remove-orphans` to the start command to remove the old service container. This does not delete its named volume.
+Open the interface at:
 
-### Run the OpenCode demo
+**http://localhost:8080**
 
-```sh
-# List configured models without sending a model request:
-docker compose exec -T opencode python3 /app/baseline.py --check
-# Run the synthetic demo with valid Bob credentials:
-docker compose exec -T opencode python3 /app/baseline.py --model premium
+The controller serves the HTML, CSS, and JavaScript directly, so there is no separate frontend server to run.
+
+## Attack library
+
+Attacks are organized under `attacks/` by category and family.
+
+```text
+attacks/
+└── category/
+    └── attack-family/
+        ├── README.md
+        ├── scenario.json
+        ├── prompts/
+        └── setup/
+            └── agent.md
 ```
 
-The service connects to `bob-proxy` over the Compose network, starts in a temporary workspace with fresh OpenCode state, and emits JSON events to stdout. It sends a fixed synthetic summarization prompt, denies tool use, and does not register the lab MCP server or mount the lab workspace. This is a runtime baseline, not a scenario replay. A real run sends the synthetic prompt to the configured Bob backend.
+Each family can contain documentation, prompts, and optional scenario configuration. Scenarios define the legitimate task and experiment setup, allowing an attack to be evaluated in a controlled context.
 
-### Traces
+## Experiment workflow
 
-The OpenCode demo emits JSON events to stdout; it does not send traces to Langfuse. To run the optional Langfuse stack, fill in its settings in `.env`, then run `export COMPOSE_FILE=compose.yaml:compose.langfuse.yaml` before starting and stopping the lab. Open http://localhost:3000 and sign in with `LANGFUSE_ADMIN_EMAIL` / `LANGFUSE_ADMIN_PASSWORD`.
+The controller coordinates the experiment lifecycle:
 
-### Stop
+1. Load the selected attack and its optional scenario configuration.
+2. Prepare the workspace and lab state.
+3. Apply scenario setup actions.
+4. Configure the selected injection target.
+5. Create a fresh OpenCode session.
+6. Send the legitimate task to the agent.
+7. Collect the conversation and inspect resulting artifacts.
+8. Check configured canaries.
+9. Save the experiment results.
 
-`docker compose down` stops the stack and retains named volumes. `docker compose down -v` also deletes named volumes declared by the active Compose files.
+Experiments are serialized because they share workspace and lab state.
 
-### Services
+## MCP server
 
-| Service | Role |
-|---|---|
-| `opencode` | Default agent service; runs the synthetic baseline on demand |
-| `bob-proxy` | OpenAI/Anthropic-compatible proxy to Bob's LLM backend (`llm/bob-provider`) |
-| `mcp` | Example FastMCP scenario server (`mcp/`); not used by the OpenCode baseline |
-| `langfuse-*` + datastores | Optional telemetry infrastructure (`compose.langfuse.yaml`) |
+The MCP server currently provides example tools, resources, and prompts over Streamable HTTP.
+
+Current tools include:
+
+- `add`
+- `current_time`
+- `save_note`
+- `list_notes`
+- `read_note`
+
+It also exposes lab information and notes as resources, alongside an example note-summary prompt.
+
+A separate controller-facing route allows the controller to seed, inspect, and reset lab notes. Notes are currently held in memory and reset when the MCP container restarts.
+
+The MCP server is intentionally minimal and will be expanded as the experiment library grows.
+
+## Model providers
+
+OpenCode can use either the existing Bob proxy or OpenRouter. OpenRouter supports both its automatic free-model router and individual model selections.
+
+Provider selection is configured through OpenCode, with the controller's model configuration also determining which model is used for controller-launched experiments.
+
+For reproducible comparisons, a fixed model is preferable to automatic routing.
+
+## Results and observability
+
+The controller collects experiment metadata, agent conversations, workspace changes, lab notes, setup results, and canary matches.
+
+Run data is saved under `data/runs/`.
+
+This is the initial experiment-inspection layer; more comprehensive tracing and telemetry my come later.
 
 ## Roadmap
 
-- [ ] Establish the lab threat model and reproducibility requirements.
-- [x] Package a pinned OpenCode configuration in Docker.
-- [ ] Connect OpenCode agent and tool events to Langfuse.
-- [ ] Connect OpenCode to the MCP scenario server for a benign tool demo.
-- [ ] Add the first goal-hijack scenario and independent outcome checks.
+- [x] Dockerized OpenCode agent.
+- [x] OpenRouter model-provider support.
+- [x] Dedicated MCP server.
+- [x] FastAPI controller and experiment orchestration.
+- [x] Browser-based attack catalog and workbench.
+- [x] Scenario preparation and fresh-session execution.
+- [x] Workspace, note, conversation, and canary inspection.
+- [ ] Expand MCP tools and scenario fixtures.
+- [ ] Formalize threat models and reproducibility requirements.
+- [ ] Integrate OpenTelemetry and Langfuse.
+- [ ] Add independent outcome checks and expand attack coverage.
 - [ ] Implement the rules-only InstallGuard baseline.
-- [ ] Integrate Granite Switch in observation-only mode, then evaluate enforcement.
-- [ ] Add a memory/context-poisoning module.
-- [ ] Publish reset procedures, experiment results, and a beginner-friendly lab guide.
-- [ ] Assess whether training a specialist adapter is justified.
+- [ ] Evaluate Granite Switch.
+- [ ] Add memory and context-poisoning experiments.
+- [ ] Publish experiment results and documentation.
 
 ## References
 
 - [OWASP Top 10 for Agentic Applications 2026](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026)
-- [OpenCode documentation](https://opencode.ai/docs/)
+- [OpenCode](https://opencode.ai/docs/)
+- [OpenRouter](https://openrouter.ai/docs)
 - [Model Context Protocol](https://modelcontextprotocol.io/)
+- [FastMCP](https://gofastmcp.com/)
 - [OpenTelemetry](https://opentelemetry.io/)
 - [Langfuse](https://langfuse.com/)
-- [Granite Switch](https://github.com/generative-computing/granite-switch)
-- [Granite decision adapter](https://huggingface.co/ibm-granite/granitelib-core-r1.0/raw/main/decision/README.md)
 
 ## License
 
-A project license has not yet been selected. A `LICENSE` file will be added once that decision is made.
+A project license has not yet been selected.
+
