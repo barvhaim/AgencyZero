@@ -1,8 +1,10 @@
+
 {
+  "$schema": "https://opencode.ai/config.json",
   "autoupdate": false,
   "share": "disabled",
-  "enabled_providers": ["agencyzero"],
-  "model": "agencyzero/premium",
+  "enabled_providers": ["agencyzero", "openrouter"],
+  "model": "openrouter/openrouter/free",
   "provider": {
     "agencyzero": {
       "npm": "@ai-sdk/openai-compatible",
