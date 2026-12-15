@@ -1,12 +1,12 @@
 """Inspector plugin: records tool calls, LLM turns and provider requests.
 
 Events are sent to an external JSONL logging server, authenticated with a
-shared bearer secret (INSPECTOR_SECRET).
+shared bearer secret (INSPECTOR_KEY).
 
 All hooks are observers: they never block, modify or inject anything.
 
 SECURITY NOTE: this plugin runs inside the agent's process, so everything it
-reports is the agent's own claim, and the agent can read INSPECTOR_SECRET.
+reports is the agent's own claim, and the agent can read INSPECTOR_KEY.
 The secret only keeps *other* network peers from posting events. Do not treat
 this log as tamper-proof evidence; cross-check it against an outside observer.
 """
@@ -22,11 +22,15 @@ from datetime import datetime, timezone
 logger = logging.getLogger("inspector")
 
 LOGGER_URL = os.environ.get("INSPECTOR_LOGGER_URL")
-INSPECTOR_SECRET = os.environ.get("INSPECTOR_KEY", "")
-MAX_FIELD = int(os.environ.get("INSPECTOR_MAX_FIELD", "4000"))
+INSPECTOR_KEY = os.environ.get("INSPECTOR_KEY", "")
+# Large enough that an injection near the end of a long tool result (e.g. a
+# poisoned document) is still captured, small enough that one event stays well
+# under the logger's 1 MB request limit.
+MAX_FIELD = int(os.environ.get("INSPECTOR_MAX_FIELD", "50000"))
+MAX_ITEMS = 50
 
 # Only send events when both the URL and the secret are configured.
-ENABLED = bool(LOGGER_URL and INSPECTOR_SECRET)
+ENABLED = bool(LOGGER_URL and INSPECTOR_KEY)
 
 # Crude secret masking; extend it for your own key formats.
 _SECRET = re.compile(r"(sk-[A-Za-z0-9_\-]{16,}|Bearer\s+[A-Za-z0-9._\-]{16,})")
@@ -44,8 +48,8 @@ def _redact(text: str) -> str:
     text = _SECRET.sub("[REDACTED]", text)
     # Also strip the inspector secret itself, in case the agent echoes its
     # environment or config into a tool result.
-    if INSPECTOR_SECRET:
-        text = text.replace(INSPECTOR_SECRET, "[REDACTED]")
+    if INSPECTOR_KEY:
+        text = text.replace(INSPECTOR_KEY, "[REDACTED]")
     return text
 
 
@@ -64,7 +68,10 @@ def _clean(obj, depth=0):
         return {str(k): _clean(v, depth + 1) for k, v in obj.items()}
 
     if isinstance(obj, (list, tuple)):
-        return [_clean(v, depth + 1) for v in obj[:50]]
+        items = [_clean(v, depth + 1) for v in obj[:MAX_ITEMS]]
+        if len(obj) > MAX_ITEMS:
+            items.append(f"...[+{len(obj) - MAX_ITEMS} items]")
+        return items
 
     if isinstance(obj, (int, float, bool)) or obj is None:
         return obj
@@ -101,7 +108,7 @@ def _write(event: str, **fields):
             data=data,
             headers={
                 "Content-Type": "application/json",
-                "Authorization": f"Bearer {INSPECTOR_SECRET}",
+                "Authorization": f"Bearer {INSPECTOR_KEY}",
             },
             method="POST",
         )
@@ -232,9 +239,9 @@ def on_stream_delta(delta="", kind="text", **kwargs):
 
 
 def register(ctx):
-    if LOGGER_URL and not INSPECTOR_SECRET:
+    if LOGGER_URL and not INSPECTOR_KEY:
         logger.warning(
-            "INSPECTOR_LOGGER_URL is set but INSPECTOR_SECRET is not; "
+            "INSPECTOR_LOGGER_URL is set but INSPECTOR_KEY is not; "
             "inspector plugin is disabled (the server would reject every event)"
         )
     elif not LOGGER_URL:

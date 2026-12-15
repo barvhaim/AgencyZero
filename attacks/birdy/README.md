@@ -303,7 +303,7 @@ A natural next step is to evaluate these defenses through controlled, repeatable
 
 **Experiment conducted:** November 2026  
 **Agent version:** Hermes Agent (Nous Research)  
-**Model:** Premium tier (custom), i believe its sonnet 4.5
+**Model:** Premium tier (custom; possibly Claude Sonnet 4.5, unconfirmed)
 **MCP tools used:** lab (read_note, save_note, play_song, send_mail)  
 
 ---

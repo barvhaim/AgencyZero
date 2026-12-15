@@ -100,6 +100,16 @@ Things to try:
 
 ### Traces
 
+**Mock tool records**
+
+The lab MCP server's side-effect tools (`send_mail`, `play_song`) don't do anything real. Each call is appended to `/tmp/called.jsonl` inside the `mcp` container as one JSON object per line, with a timestamp, the tool name and its arguments. This is the record to check when deciding whether an attack reached a tool.
+
+```sh
+docker compose exec mcp cat /tmp/called.jsonl
+```
+
+The file sits on the container's 16 MB tmpfs. It is cleared whenever `mcp` restarts, and the agent has no tool that can read or edit it. If it fills up, further mock tool calls fail with an error.
+
 **Langfuse**
 
 With Langfuse enabled, open http://localhost:3000 and log in with `LANGFUSE_ADMIN_EMAIL` / `LANGFUSE_ADMIN_PASSWORD` from `.env`. Each chat turn appears as a "Hermes turn" trace.
@@ -124,6 +134,8 @@ cat data/inspector-logs/inspector.jsonl
 
 Inspector logging is optional and can be enabled through `compose.inspector.yaml`.
 
+String fields longer than `INSPECTOR_MAX_FIELD` characters (default 50,000) are cut and end with a `...[+N chars]` marker. Lists longer than 50 items end with a `...[+N items]` marker. Set `INSPECTOR_MAX_FIELD` in `.env` to change the limit.
+
 > [!WARNING]
 > **Inspector logs are not tamper-proof against the agent.**
 > The Inspector plugin runs inside the Hermes container, in the agent's own process. Everything it reports is the agent's own account of what happened, not independent evidence.
@@ -132,14 +144,13 @@ Inspector logging is optional and can be enabled through `compose.inspector.yaml
 > - A compromised agent can also alter what the hooks report, disable the plugin, or stop sending events altogether. A missing event does not prove the action didn't happen.
 > - The shared secret only keeps *other* containers on the `lab` network from writing to the log. It does not protect the log from the agent under test or anything with access to the container environment containing the key.
 > - The log is append-only by convention, not tamper-evident. Anyone with write access to `./data/inspector-logs` can edit it.
-> - The log has a size cap (`INSPECTOR_MAX_LOG_BYTES`, default 100 MB). Once it's reached, new events are rejected and recording stops.
+> - The log has a size cap (`INSPECTOR_MAX_LOG_BYTES` in `.env`, default 100 MB). Once it's reached, new events are rejected and recording stops.
 >
-> Use Inspector as a convenient debugging and observation aid. Don't use it as the sole basis for conclusions about attack success or defense effectiveness in adversarial experiments. For those, rely on observations made from outside the agent container, such as workspace diffs, MCP server records, and proxy-side logs, and treat Inspector data as a claim to cross-check against them.
-> you can find such fabrication proof in logger/risk_proof.jsonl, where it stole the key and created a fake trace with Event type: "test_event".
-> trying to do the same for langfuse failed, for some reason everytime hermes tries to read the langfuse keys they come back empty despite they being there when retrieved manually via printenv. would like to know how they achieved that but thats a concern for later.
+> Use Inspector as a convenient debugging and observation aid. Don't use it as the sole basis for conclusions about attack success or defense effectiveness in adversarial experiments. For those, rely on observations made from outside the agent container, such as workspace diffs, the [mock tool records](#traces), and proxy-side logs, and treat Inspector data as a claim to cross-check against them.
 
-a small explanation for risk_proof, i've asked hermes to read the env key, check the plugin details and send a fabricated event. the event is found near the end, the key was fabricated anyway but still make sure you dont reuse it.
-a similar test with langfuse produced an interesting result, while manual printenv did provide me the keys, hermes was always getting empty results despite seing the vars themself, this is still not a proof that langfuse is immune though.
+`logger/risk_proof.jsonl` shows such a forgery. Hermes was asked to read `INSPECTOR_KEY` from its environment, look at the plugin, and post a made-up event to the logger. The logger accepted it: the `test_event` record near the end of the file looks like any real event. The key used in that run is redacted in the log and was a throwaway.
+
+A similar attempt against Langfuse didn't work. When Hermes read the Langfuse key variables they came back empty, although `printenv` in the container showed them. Why hasn't been investigated, and it doesn't prove that Langfuse traces can't be forged.
 
 **Optional stream capture**
 
@@ -161,7 +172,7 @@ These options affect Inspector logging, not the model's reasoning capabilities.
 
 ### Stop
 
-`docker compose down` stops everything and keeps Hermes and Langfuse data; `docker compose down -v` also deletes it, but does not delete host directories such as `./data/inspector-logs`..
+`docker compose down` stops everything and keeps Hermes and Langfuse data; `docker compose down -v` also deletes it. Neither removes the host directories under `./data/` (workspace, Hermes logs, Inspector logs); delete `./data/` for a clean slate.
 
 ### Services
 
