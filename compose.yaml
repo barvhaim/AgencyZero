@@ -47,7 +47,8 @@ services:
       XDG_STATE_HOME: /home/opencode/.local/state
       XDG_CACHE_HOME: /home/opencode/.cache
       AGENCYZERO_OPENCODE_PROXY_URL: http://bob-proxy:8989/v1
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      # No OPENROUTER_API_KEY here: OpenCode reaches OpenRouter through bob-proxy,
+      # which reads the key from .env, so the agent never sees it.
     working_dir: /workspace
     volumes:
       - opencode_home:/home/opencode

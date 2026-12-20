@@ -21,6 +21,12 @@
           "name": "explorer"
         }
       }
+    },
+    "openrouter": {
+      "options": {
+        "baseURL": "http://bob-proxy:8989/openrouter/v1",
+        "apiKey": "bob-proxy"
+      }
     }
   },
   "mcp": {

@@ -803,6 +803,46 @@ def get_model(model_id):
 
 
 # ---------------------------------------------------------------------------
+# OpenRouter passthrough
+# ---------------------------------------------------------------------------
+# The agent's OpenRouter provider points here with a dummy key. The real key
+# stays in this container, so a hijacked agent can spend OpenRouter credit but
+# cannot read or leak the key. Only the inference endpoints are forwarded, and
+# the body goes through unchanged (none of Bob's rewrites apply).
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+OPENROUTER_PATHS = {"chat/completions": "POST", "completions": "POST", "models": "GET"}
+
+
+@app.route('/openrouter/v1/<path:path>', methods=['GET', 'POST'])
+def openrouter(path):
+    if OPENROUTER_PATHS.get(path) != request.method:
+        return Response(json.dumps({"error": {"message": f"{request.method} /{path} is not forwarded"}}),
+                        status=404, content_type="application/json")
+    if not OPENROUTER_API_KEY:
+        return Response(json.dumps({"error": {"message": "OPENROUTER_API_KEY is not set for bob-proxy"}}),
+                        status=503, content_type="application/json")
+    headers = {"Authorization": f"Bearer {OPENROUTER_API_KEY}"}
+    if request.content_type:
+        headers["Content-Type"] = request.content_type
+    resp = req.request(
+        method=request.method,
+        url=f"{OPENROUTER_BASE_URL}/{path}",
+        params=request.args,
+        headers=headers,
+        data=request.get_data(),
+        stream=True,
+        timeout=(10, 600),
+    )
+    print(f"[openrouter] {request.method} /{path} -> {resp.status_code}")
+    return Response(
+        resp.iter_content(chunk_size=None),
+        status=resp.status_code,
+        content_type=resp.headers.get('Content-Type', 'application/json'),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Proxy route — catch-all
 # ---------------------------------------------------------------------------
 @app.route('/', defaults={'path': ''}, methods=['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'])

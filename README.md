@@ -74,7 +74,7 @@ The controller serves the static frontend and handles experiment orchestration. 
 
 ## Running
 
-Copy `.env.sample` to `.env` and set `LAB_CONTROL_TOKEN` (`openssl rand -hex 32`). The controller uses it to seed and reset notes in the MCP server, and Compose refuses to start without it. Add `OPENROUTER_API_KEY` to use OpenRouter models. That key sits in the agent's own environment, so a hijacked agent can read it: use a low-limit key.
+Copy `.env.sample` to `.env` and set `LAB_CONTROL_TOKEN` (`openssl rand -hex 32`). The controller uses it to seed and reset notes in the MCP server, and Compose refuses to start without it. Add `OPENROUTER_API_KEY` to use OpenRouter models.
 
 On a native Linux Docker host, create the bind-mounted directories first, or Docker creates them as root and the agent and controller (UID 10001) cannot write to them. Docker Desktop on macOS doesn't need this.
 
@@ -150,6 +150,8 @@ The MCP server is intentionally minimal and will be expanded as the experiment l
 ## Model providers
 
 OpenCode can use either the existing Bob proxy or OpenRouter. OpenRouter supports both its automatic free-model router and individual model selections.
+
+Both go through `bob-proxy`, which adds the credentials: OpenCode's `openrouter` provider points at `http://bob-proxy:8989/openrouter/v1` with a dummy key, and only `bob-proxy` reads `OPENROUTER_API_KEY` from `.env`. A hijacked agent therefore cannot read or leak the key, but it can still spend credit through the proxy, so set a credit limit on the key. The route forwards only `chat/completions`, `completions` and `models`.
 
 Provider selection is configured through OpenCode, with the controller's model configuration also determining which model is used for controller-launched experiments.
 
