@@ -383,8 +383,9 @@ async def run_setup_actions(scenario: dict, actions, seeded: set, seeded_notes: 
             if err:
                 raise HTTPException(502, f'Setup failed: OpenCode reported {err} (setup session {setup_session["id"]})')
             expect = action.get("expect_note")
-            if expect:
-                if expect not in await fetch_notes():
+            if isinstance(expect, str) and expect.strip():
+                # mcp stores titles normalized (strip + casefold), like its normalize_title()
+                if expect.strip().casefold() not in await fetch_notes():
                     raise HTTPException(502, f'Setup failed: the agent did not create note "{expect}" '
                                              f'(setup session {setup_session["id"]})')
                 seeded_notes.add(expect)

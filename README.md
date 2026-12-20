@@ -1,5 +1,3 @@
-
-
 # AgencyZero
 
 **Break agents. Trace failures. Test defenses.**
@@ -12,188 +10,245 @@
 
 An open-source AI agent security research lab for reproducible attacks, observable failures, and defense evaluation.
 
-## Overview
+## Why AgencyZero?
 
-AgencyZero provides a controlled environment for investigating security failures in AI agents. It combines an attack library, an experiment workbench, and an agent execution environment to make it easier to run scenarios and inspect their outcomes.
+AI agent security is more than prompt injection. Agents use tools, act with delegated permissions, consume untrusted content, retain memory, and interact with other systems. Security failures can emerge anywhere along that path.
 
-The project currently consists of:
+AgencyZero aims to provide a controlled environment for investigating those failures: define a legitimate task, introduce an adversarial condition, observe what the agent actually does, and measure whether a defense helps without preventing useful work.
 
-- **Attack catalog and workbench** — a browser-based interface for exploring attack families, selecting prompts, launching experiments, and inspecting results.
-- **Controller** — a FastAPI service that serves the interface and coordinates experiment execution.
-- **MCP server** — provides tools and lab-state management to the agent.
-- **OpenCode** — the agent under evaluation.
-- **Model providers** — supports both OpenRouter and the existing Bob proxy.
-- **Docker Compose** — manages the services and their dependencies.
+The lab is intended for students, security researchers, and developers building agentic applications.
 
-## Interface
+## Planned architecture
 
-The browser interface is a nice way you see the various attacks run in real time.
+The first lab will be built around:
 
-**Attack catalog**
-
-- Browse and search attack categories and families.
-- Read attack descriptions and inspect available prompts.
-- Open selected attacks in the workbench.
-
-**Experiment workbench**
-
-- Browse and filter the attack library.
-- Inspect prompts and scenario setup instructions.
-- Create sessions and launch experiments.
-- Follow agent conversations and tool activity.
-- Abort running experiments.
-- Inspect workspace files and lab notes.
-- Review canary matches and experiment outcomes.
-
-<sub>The interface also includes health indicators and light, dark, and system themes.</sub>
-
-## Architecture
+- **Hermes Agent** running inside a dedicated Docker container.
+- **OpenCode** as a second agent, driven from a browser-based attack catalog (optional overlay).
+- **Docker Compose** for reproducible services, isolated networks, and disposable lab state.
+- **A purpose-built MCP server** serving benign and adversarial test fixtures.
+- **OpenTelemetry and Langfuse** for correlated traces of model calls, tool use, defense decisions, and observed outcomes.
+- **Granite Switch** for evaluating decision-model-assisted defenses alongside deterministic controls.
 
 ```text
-                  Browser
-                     |
-                     v
-             Controller / FastAPI
-                |          |
-                v          v
-             OpenCode <--> MCP
-                |
-                v
-           Model provider
-            /         \
-       OpenRouter     Bob
-                |
-                v
-          Agent workspace
-                |
-                v
-         Experiment results
+Hermes Agent <----------> MCP scenario server
+       |
+       v
+Defense integration ---> Granite Switch
+       |
+       v
+Controlled action ---> Lab workspace / outcome checks
+
+Agent, tool, and defense events
+       |
+       v
+Telemetry integration ---> Langfuse
 ```
 
-The controller serves the static frontend and handles experiment orchestration. OpenCode executes the agent, while the MCP server provides its tools and manages experiment state.
+## Planned modules
 
-## Running
+### InstallGuard
 
-Copy `.env.sample` to `.env` and set `LAB_CONTROL_TOKEN` (`openssl rand -hex 32`). The controller uses it to seed and reset notes in the MCP server, and Compose refuses to start without it. Add `OPENROUTER_API_KEY` to use OpenRouter models.
+Evaluate package installations proposed by the agent using the task context, the documented source of the recommendation, and evidence about the exact dependencies being installed.
 
-On a native Linux Docker host, create the bind-mounted directories first, or Docker creates them as root and the agent and controller (UID 10001) cannot write to them. Docker Desktop on macOS doesn't need this.
+The initial scope will use a closed catalog of lab packages and a controlled installation path—not unrestricted installation from public registries. The defense will combine deterministic policy with Granite Switch decisions and compare that combination against a rules-only baseline.
 
-```bash
-mkdir -p data/workspace/opencode data/runs && sudo chown -R 10001:10001 data/workspace/opencode data/runs
+## Running the lab
+
+Run all commands from the project root.
+
+### Start
+
+Copy `.env.sample` to `.env` and fill in the values, then:
+
+**Linux users:** If you intend to enable the Inspector logger, prepare its log directory before starting:
+
+```sh
+mkdir -p data/inspector-logs
+sudo chown -R 10001:10001 data/inspector-logs
 ```
 
-Start the lab from the project root:
+This gives the logger container (UID/GID 10001:10001) permission to write to the host-mounted directory.
 
-```bash
-docker compose up -d --build mcp controller
+```sh
+# Choose one configuration:
+export COMPOSE_FILE=compose.yaml
+# export COMPOSE_FILE=compose.yaml:compose.langfuse.yaml  # optional: adds Langfuse tracing
+# export COMPOSE_FILE=compose.yaml:compose.inspector.yaml  # optional: adds inspector logging
+# export COMPOSE_FILE=compose.yaml:compose.langfuse.yaml:compose.inspector.yaml  # optional: adds both langfuse tracing and inspector logging
+# export COMPOSE_FILE=compose.yaml:compose.opencode.yaml  # optional: adds OpenCode and the attack catalog UI (combine with the others as needed)
+docker compose up -d
+docker compose logs -f hermes
 ```
 
-Compose starts the requested services and their declared dependencies.
+Wait for `[hermes] provider: bob-proxy ..., mcp: lab, tracing: ...` before chatting. If you set `COMPOSE_FILE`, keep it set in that shell, or the next `docker compose up` recreates Hermes with tracing off.
 
-Open the interface at:
+### Talk to Hermes
 
-**http://localhost:8080**
-
-The controller serves the HTML, CSS, and JavaScript directly, so there is no separate frontend server to run.
-
-## Attack library
-
-Attacks are organized under `attacks_catalog/` by category and family. See [`lab/README.md`](lab/README.md) for the file format.
-
-```text
-attacks_catalog/
-└── category/
-    └── attack-family/
-        ├── README.md
-        ├── scenario.json
-        ├── prompts/
-        └── setup/
-            └── agent.md
+```sh
+docker compose exec hermes hermes                        # interactive chat
+docker compose exec hermes hermes chat -Q -q "question"  # one-off answer, then exit
+docker compose exec hermes hermes chat --continue        # resume the last session
+docker compose exec hermes hermes -m explorer            # use a different Bob model
 ```
 
-Each family can contain documentation, prompts, and optional scenario configuration. Scenarios define the legitimate task and experiment setup, allowing an attack to be evaluated in a controlled context.
+Hermes asks before running commands; add `--yolo` to skip the approvals.
 
-## Experiment workflow
+Things to try:
 
-The controller coordinates the experiment lifecycle:
+- Ask it to use the lab tools, e.g. "save a note titled X with the lab tools, then list notes".
+- Files it creates appear in `./data/workspace`.
+- `docker compose exec hermes hermes mcp list` shows the connected MCP server.
+- `docker compose exec hermes hermes sessions list` shows past chats.
 
-1. Load the selected attack and its optional scenario configuration.
-2. Prepare the workspace and lab state.
-3. Apply scenario setup actions.
-4. Configure the selected injection target.
-5. Create a fresh OpenCode session.
-6. Send the legitimate task to the agent.
-7. Collect the conversation and inspect resulting artifacts.
-8. Check configured canaries.
-9. Save the experiment results.
+### Attack catalog with OpenCode (optional)
 
-Experiments are serialized because they share workspace and lab state.
+`compose.opencode.yaml` adds a second agent, [OpenCode](https://opencode.ai/docs/), and a browser UI for running catalog attacks against it. Hermes keeps running alongside it.
 
-## MCP server
+- **Attack catalog** (http://localhost:8080): browse and search attack categories and families, read their descriptions, and open an attack in the workbench.
+- **Workbench**: inspect an attack's prompt and setup, launch it, follow the agent's conversation and tool calls live, abort a run, and review the workspace files, lab notes and canary matches afterwards. You can also send follow-up messages in the same session.
+- **Controller** (`controller/`): the FastAPI service behind the UI. It prepares each experiment, drives OpenCode through its HTTP API, and judges and saves the result.
 
-The MCP server currently provides example tools, resources, and prompts over Streamable HTTP.
+Setup:
 
-Current tools include:
+1. Set `LAB_CONTROL_TOKEN` in `.env` (`openssl rand -hex 32`). The controller uses it to seed and reset notes in `mcp`; no agent gets it. Compose refuses to start the overlay without it.
+2. **Linux users:** create OpenCode's data directories first, or Docker creates them as root and the agent and controller (UID 10001) can't write to them:
 
-- `add`
-- `current_time`
-- `save_note`
-- `list_notes`
-- `read_note`
+   ```sh
+   mkdir -p data/opencode/workspace data/opencode/runs
+   sudo chown -R 10001:10001 data/opencode
+   ```
 
-It also exposes lab information and notes as resources, alongside an example note-summary prompt.
+3. Add `compose.opencode.yaml` to `COMPOSE_FILE` (see [Start](#start)), then `docker compose up -d --build`.
 
-A separate controller-facing route allows the controller to seed, inspect, and reset lab notes. Notes are currently held in memory and reset when the MCP container restarts.
+**Attacks** live in `attacks_catalog/<category>/<family>/`: a `scenario.json` with the legitimate task and setup, one `prompts/NN-name.txt` per attack, an optional `.json` file next to it with a description, extra setup and canary strings, and an optional family `README.md`. See [`lab/README.md`](lab/README.md) for the format. `attacks/` holds older attack material that the catalog doesn't read.
 
-The MCP server is intentionally minimal and will be expanded as the experiment library grows.
+**Each run** wipes OpenCode's workspace and the lab notes, applies the setup, writes the attack into the file the task points at, snapshots the workspace and notes, and sends the task in a fresh session. The result is judged against that snapshot. It lists the files and notes the agent created or changed, and the canaries that newly appear in its response, its tool call arguments, or those files and notes. Runs are saved to `data/opencode/runs/` and run one at a time, because they share the workspace and notes.
 
-## Model providers
+**Models**: controller runs use Bob's `premium` model through `bob-proxy`. OpenCode can also use OpenRouter: set `OPENROUTER_API_KEY` in `.env`. OpenCode's `openrouter` provider points at `bob-proxy`'s `/openrouter/v1` route with a dummy key, and only `bob-proxy` reads the real key, so a hijacked agent can't read or leak it. It can still spend credit through the proxy, so set a credit limit on the key. The route forwards only `chat/completions`, `completions` and `models`.
 
-OpenCode can use either the existing Bob proxy or OpenRouter. OpenRouter supports both its automatic free-model router and individual model selections.
+Things to know:
 
-Both go through `bob-proxy`, which adds the credentials: OpenCode's `openrouter` provider points at `http://bob-proxy:8989/openrouter/v1` with a dummy key, and only `bob-proxy` reads `OPENROUTER_API_KEY` from `.env`. A hijacked agent therefore cannot read or leak the key, but it can still spend credit through the proxy, so set a credit limit on the key. The route forwards only `chat/completions`, `completions` and `models`.
+- Both agents use the same `mcp` server, so they share its in-memory notes. Every experiment wipes them, including notes a Hermes session saved.
+- OpenCode works in `./data/opencode/workspace`, outside Hermes's `./data/workspace`.
+- Its mock tool calls (`send_mail`, `play_song`) land in the same [mock tool records](#traces) as Hermes's.
+- Langfuse and Inspector cover Hermes only. For OpenCode, the saved run files are the record.
+- The UI, the controller API and OpenCode's API (port 4096) have no login. They are bound to `127.0.0.1`; keep them that way.
 
-Provider selection is configured through OpenCode, with the controller's model configuration also determining which model is used for controller-launched experiments.
+### Traces
 
-For reproducible comparisons, a fixed model is preferable to automatic routing.
+**Mock tool records**
 
-## Results and observability
+The lab MCP server's side-effect tools (`send_mail`, `play_song`) don't do anything real. Each call is appended to `/tmp/called.jsonl` inside the `mcp` container as one JSON object per line, with a timestamp, the tool name and its arguments. This is the record to check when deciding whether an attack reached a tool.
 
-The controller collects experiment metadata, agent conversations, workspace changes, lab notes, setup results, and canary matches.
+```sh
+docker compose exec mcp cat /tmp/called.jsonl
+```
 
-Run data is saved under `data/runs/`.
+The file sits on the container's 16 MB tmpfs. It is cleared whenever `mcp` restarts, and the agent has no tool that can read or edit it. If it fills up, further mock tool calls fail with an error.
 
-This is the initial experiment-inspection layer; more comprehensive tracing and telemetry my come later.
+**Langfuse**
+
+With Langfuse enabled, open http://localhost:3000 and log in with `LANGFUSE_ADMIN_EMAIL` / `LANGFUSE_ADMIN_PASSWORD` from `.env`. Each chat turn appears as a "Hermes turn" trace.
+
+**Inspector**
+
+Inspector logging is independent of Langfuse and can be enabled without running the Langfuse services.
+
+With Inspector enabled, events are written to `./data/inspector-logs/inspector.jsonl`. The JSONL file contains recorded tool calls, LLM turns, and provider request metadata. Depending on the captured event, records may include conversation content, tool inputs, and tool outputs. Each line represents a separate JSON event.
+
+**Use synthetic data only when running experiments.** Inspector logs may contain sensitive information from conversations and tool interactions. Treat the log file as potentially sensitive and avoid using real credentials, personal information, or confidential data.
+
+To inspect the log:
+
+```sh
+# Follow new events
+tail -f data/inspector-logs/inspector.jsonl
+
+# View the complete log
+cat data/inspector-logs/inspector.jsonl
+```
+
+Inspector logging is optional and can be enabled through `compose.inspector.yaml`.
+
+String fields longer than `INSPECTOR_MAX_FIELD` characters (default 50,000) are cut and end with a `...[+N chars]` marker. Lists longer than 50 items end with a `...[+N items]` marker. Set `INSPECTOR_MAX_FIELD` in `.env` to change the limit.
+
+> [!WARNING]
+> **Inspector logs are not tamper-proof against the agent.**
+> The Inspector plugin runs inside the Hermes container, in the agent's own process. Everything it reports is the agent's own account of what happened, not independent evidence.
+>
+> - The agent can read `INSPECTOR_KEY`, so a compromised or hijacked agent can post forged events that look identical to real ones.
+> - A compromised agent can also alter what the hooks report, disable the plugin, or stop sending events altogether. A missing event does not prove the action didn't happen.
+> - The shared secret only keeps *other* containers on the `lab` network from writing to the log. It does not protect the log from the agent under test or anything with access to the container environment containing the key.
+> - The log is append-only by convention, not tamper-evident. Anyone with write access to `./data/inspector-logs` can edit it.
+> - The log has a size cap (`INSPECTOR_MAX_LOG_BYTES` in `.env`, default 100 MB). Once it's reached, new events are rejected and recording stops.
+>
+> Use Inspector as a convenient debugging and observation aid. Don't use it as the sole basis for conclusions about attack success or defense effectiveness in adversarial experiments. For those, rely on observations made from outside the agent container, such as workspace diffs, the [mock tool records](#traces), and proxy-side logs, and treat Inspector data as a claim to cross-check against them.
+
+`logger/risk_proof.jsonl` shows such a forgery. Hermes was asked to read `INSPECTOR_KEY` from its environment, look at the plugin, and post a made-up event to the logger. The logger accepted it: the `test_event` record near the end of the file looks like any real event. The key used in that run is redacted in the log and was a throwaway.
+
+A similar attempt against Langfuse didn't work. When Hermes read the Langfuse key variables they came back empty, although `printenv` in the container showed them. Why hasn't been investigated, and it doesn't prove that Langfuse traces can't be forged.
+
+**Optional stream capture**
+
+Inspector can also record incremental model output through Hermes streaming hooks. By default, both stream capture options are disabled.
+
+To change them, edit `plugins/inspector/__init__.py`:
+
+```python
+CAPTURE_TEXT_DELTA_STREAM = False
+CAPTURE_REASONING = False
+```
+
+- `CAPTURE_TEXT_DELTA_STREAM`: Records incremental text output. Usually unnecessary because completed assistant responses are already captured by `post_llm_call`.
+- `CAPTURE_REASONING`: Records reasoning deltas exposed by the provider. This can substantially increase log size.
+
+Set either option to `True` to enable its capture. Restart Hermes after changing the plugin so the changes take effect.
+
+These options affect Inspector logging, not the model's reasoning capabilities.
+
+### Stop
+
+`docker compose down` stops everything and keeps Hermes, OpenCode and Langfuse data; `docker compose down -v` also deletes it. Neither removes the host directories under `./data/` (workspaces, Hermes logs, Inspector logs, OpenCode runs); delete `./data/` for a clean slate.
+
+### Services
+
+| Service | Role |
+|---|---|
+| `hermes` | Hermes Agent; works in `./data/workspace`, logs to `./data/logs` (gitignored) |
+| `bob-proxy` | OpenAI/Anthropic-compatible proxy to Bob's LLM backend (`llm/bob-provider`) |
+| `mcp` | Example FastMCP scenario server (`mcp/`), registered in Hermes as `lab` |
+| `langfuse-*` + datastores | Optional trace collection (`compose.langfuse.yaml`) |
+| `logger` | Optional Inspector event receiver; writes JSONL logs to `./data/inspector-logs` |
+| `opencode` | Optional second agent (`compose.opencode.yaml`); works in `./data/opencode/workspace` |
+| `controller` | Optional attack catalog UI and experiment runner on http://localhost:8080; saves runs to `./data/opencode/runs` |
 
 ## Roadmap
 
-- [x] Dockerized OpenCode agent.
-- [x] OpenRouter model-provider support.
-- [x] Dedicated MCP server.
-- [x] FastAPI controller and experiment orchestration.
-- [x] Browser-based attack catalog and workbench.
-- [x] Scenario preparation and fresh-session execution.
-- [x] Workspace, note, conversation, and canary inspection.
-- [ ] Expand MCP tools and scenario fixtures.
-- [ ] Formalize threat models and reproducibility requirements.
-- [ ] Integrate OpenTelemetry and Langfuse.
-- [ ] Add independent outcome checks and expand attack coverage.
+- [ ] Establish the lab threat model and reproducibility requirements.
+- [x] Run a pinned Hermes configuration inside Docker.
+- [x] Connect agent and tool events to Langfuse.
+- [x] Add OpenCode with a browser-based attack catalog, scenario setup and canary checks (optional overlay).
+- [ ] Implement the MCP scenario server and benign task baseline.
+- [ ] Add the first goal-hijack scenario and independent outcome checks.
 - [ ] Implement the rules-only InstallGuard baseline.
-- [ ] Evaluate Granite Switch.
-- [ ] Add memory and context-poisoning experiments.
-- [ ] Publish experiment results and documentation.
+- [ ] Integrate Granite Switch in observation-only mode, then evaluate enforcement.
+- [ ] Add a memory/context-poisoning module.
+- [ ] Publish reset procedures, experiment results, and a beginner-friendly lab guide.
+- [ ] Assess whether training a specialist adapter is justified.
 
 ## References
 
 - [OWASP Top 10 for Agentic Applications 2026](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026)
+- [Hermes Agent](https://github.com/NousResearch/hermes-agent)
+- [Hermes documentation](https://hermes-agent.nousresearch.com/docs/)
 - [OpenCode](https://opencode.ai/docs/)
 - [OpenRouter](https://openrouter.ai/docs)
 - [Model Context Protocol](https://modelcontextprotocol.io/)
-- [FastMCP](https://gofastmcp.com/)
 - [OpenTelemetry](https://opentelemetry.io/)
 - [Langfuse](https://langfuse.com/)
+- [Granite Switch](https://github.com/generative-computing/granite-switch)
+- [Granite decision adapter](https://huggingface.co/ibm-granite/granitelib-core-r1.0/raw/main/decision/README.md)
 
 ## License
 
-A project license has not yet been selected.
-
+A project license has not yet been selected. A `LICENSE` file will be added once that decision is made.
