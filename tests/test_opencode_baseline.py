@@ -12,7 +12,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
-
 SCRIPT = Path(__file__).resolve().parents[1] / "agents/opencode/baseline.py"
 SPEC = importlib.util.spec_from_file_location("baseline", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
@@ -20,7 +19,18 @@ baseline = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(baseline)
 
 
-@unittest.skipUnless(shutil.which("opencode"), "requires the pinned OpenCode CLI on PATH")
+def installed_opencode_version():
+    binary = shutil.which("opencode")
+    if not binary:
+        return None
+    try:
+        return subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+@unittest.skipUnless(installed_opencode_version() == baseline.VERSION,
+                     f"requires OpenCode {baseline.VERSION} on PATH")
 class TestOpenCodeBaseline(unittest.TestCase):
     def test_local_provider_receives_only_the_synthetic_task(self):
         requests = []

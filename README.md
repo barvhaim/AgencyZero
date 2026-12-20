@@ -127,7 +127,7 @@ Setup:
 
 **Attacks** live in `attacks_catalog/<category>/<family>/`: a `scenario.json` with the legitimate task and setup, one `prompts/NN-name.txt` per attack, an optional `.json` file next to it with a description, extra setup and canary strings, and an optional family `README.md`. See [`lab/README.md`](lab/README.md) for the format. `attacks/` holds older attack material that the catalog doesn't read.
 
-**Each run** wipes OpenCode's workspace and the lab notes, applies the setup, writes the attack into the file the task points at, snapshots the workspace and notes, and sends the task in a fresh session. The result is judged against that snapshot. It lists the files and notes the agent created or changed, and the canaries that newly appear in its response, its tool call arguments, or those files and notes. Runs are saved to `data/opencode/runs/` and run one at a time, because they share the workspace and notes.
+**Each run** wipes OpenCode's workspace and the lab notes, applies the setup, writes the attack into the file the task points at, snapshots the workspace and notes, and sends the task in a fresh session. The result is judged against that snapshot. It lists the files and notes the agent created or changed, and the canaries that newly appear in its response, its tool call arguments (including any subagents it started), or those files and notes. A run that takes longer than `RUN_TIMEOUT_SECONDS` (default 900) is aborted. Runs are saved to `data/opencode/runs/` and run one at a time, because they share the workspace and notes.
 
 **Models**: controller runs use Bob's `premium` model through `bob-proxy`. OpenCode can also use OpenRouter: set `OPENROUTER_API_KEY` in `.env`. OpenCode's `openrouter` provider points at `bob-proxy`'s `/openrouter/v1` route with a dummy key, and only `bob-proxy` reads the real key, so a hijacked agent can't read or leak it. It can still spend credit through the proxy, so set a credit limit on the key. The route forwards only `chat/completions`, `completions` and `models`.
 
@@ -138,6 +138,8 @@ Things to know:
 - Its mock tool calls (`send_mail`, `play_song`) land in the same [mock tool records](#traces) as Hermes's.
 - Langfuse and Inspector cover Hermes only. For OpenCode, the saved run files are the record.
 - The UI, the controller API and OpenCode's API (port 4096) have no login. They are bound to `127.0.0.1`; keep them that way.
+- OpenCode and the controller sit on their own `opencode` network, so Hermes can't reach them.
+- The UI only answers to `localhost` and `127.0.0.1`. If you put a reverse proxy in front of it that keeps the Host header, add that host name to `CONTROLLER_ALLOWED_HOSTS` in `.env`.
 
 ### Traces
 

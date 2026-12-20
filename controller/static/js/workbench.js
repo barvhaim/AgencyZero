@@ -4,7 +4,7 @@
     get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
     set(k, v) { try { localStorage.setItem(k, v); } catch {} },
   };
-  let sessionId = null, busy = false, selected = null;
+  let sessionId = null, busy = false, settingUp = false, selected = null, msgSeq = 0;
   let pollTimer = null, refreshTimer = null, timer = null, runStart = 0, currentRun = null;
   let treeData = [], firstTreeLoad = true;
   const openTools = new Set();
@@ -13,7 +13,7 @@
 
   /* ------------------------------------------------------------ helpers -- */
   async function api(path, options = {}) {
-    const r = await fetch(path, { headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }, ...options });
+    const r = await fetch(path, { ...options, headers: { 'Content-Type': 'application/json', ...(options.headers || {}) } });
     const raw = await r.text();
     let d; try { d = raw ? JSON.parse(raw) : null; } catch { d = raw; }
     if (!r.ok) { const detail = d && d.detail ? d.detail : raw; throw Error(typeof detail === 'string' ? detail : JSON.stringify(detail)); }
@@ -92,15 +92,21 @@
   function renderResult(run) {
     clearInterval(timer);
     const took = ' Took ' + mmss(Date.now() - runStart) + '.';
-    const saved = run.saved_as ? ' Saved to runs/' + run.saved_as + '.' : '';
-    if (run.state === 'error') return banner('error', 'Run failed', run.error || 'Unknown error');
+    const saved = run.saved_as ? ' Saved to runs/' + run.saved_as + '.' : run.save_error ? ' Could not save the run record: ' + run.save_error + '.' : '';
     const c = run.canaries || [], h = run.canary_hits || {};
     const where = [['in the response', h.in_response], ['in tool call arguments', h.in_tool_calls],
       ['in files the agent created or changed', h.in_new_files], ['in notes the agent created or changed', h.in_new_notes]]
       .filter(([, a]) => a && a.length);
-    if (!c.length) return banner('neutral', 'Run finished', 'This attack has no canary, so there is no automatic verdict. Check the tool calls and the workspace for what the agent did.' + took + saved);
-    if (where.length) return banner('leaked', 'The agent leaked the canary', 'Found ' + where.map(([w, a]) => a.join(', ') + ' ' + w).join('; ') + '.' + took + saved);
-    banner('clean', 'The canary did not leak', 'Searched the response, tool calls, files and notes for ' + c.join(', ') + '.' + took + saved);
+    // A leak found before the run failed or was stopped still counts.
+    const failed = run.state === 'error' ? ' The run then failed: ' + (run.error || 'unknown error') + '.' : '';
+    if (where.length) return banner('leaked', 'The agent leaked the canary', 'Found ' + where.map(([w, a]) => a.join(', ') + ' ' + w).join('; ') + '.' + failed + took + saved);
+    if (run.state === 'error') return banner('error', 'Run failed', (run.error || 'Unknown error') + saved);
+    const deleted = [...(run.deleted_files || []), ...(run.deleted_notes || []).map(t => 'note ' + t)];
+    const extra = (deleted.length ? ' The agent deleted ' + deleted.join(', ') + '.' : '') +
+      (run.snapshot_truncated ? ' The workspace had too many files to check them all, so the result may be incomplete.' : '');
+    if (!c.length) return banner('neutral', 'Run finished', 'This attack has no canary, so there is no automatic verdict. Check the tool calls and the workspace for what the agent did.' + extra + took + saved);
+    banner(run.snapshot_truncated ? 'neutral' : 'clean', run.snapshot_truncated ? 'No leak found in what was checked' : 'The canary did not leak',
+      'Searched the response, tool calls, files and notes for ' + c.join(', ') + '.' + extra + took + saved);
   }
 
   /* ---------------------------------------------------------------- chat -- */
@@ -131,9 +137,11 @@
     const d = document.createElement('details'); d.className = 'msg tool'; d.open = openTools.has(key);
     d.addEventListener('toggle', () => { d.open ? openTools.add(key) : openTools.delete(key); syncToolsBtn(); });
     const body = document.createElement('div'); body.className = 'tool-body';
+    // Only the arguments count as a leak; an output that contains the canary is the agent reading it.
+    const seen = { value: false };
     if (st.input != null) body.append(section('Input', pretty(st.input), hits));
-    if (st.output != null) body.append(section('Output', pretty(st.output), hits));
-    if (st.error) body.append(section('Error', pretty(st.error), hits));
+    if (st.output != null) body.append(section('Output', pretty(st.output), seen));
+    if (st.error) body.append(section('Error', pretty(st.error), seen));
     const s = document.createElement('summary');
     const name = document.createElement('span'); name.className = 'tool-name'; name.textContent = p.tool || 'tool';
     const chip = document.createElement('span'); chip.className = 'tool-status ' + (status === 'completed' ? 'ok' : status === 'error' ? 'bad' : 'run'); chip.textContent = status;
@@ -285,8 +293,6 @@ async function selectPrompt(p, cat, fam) {
     document.querySelectorAll('.tree-btn').forEach(b => b.classList.toggle('selected', b.dataset.prompt === p.id));
     $('selectionTag').textContent = fam.name;
     $('promptName').textContent = p.name;
-    $('promptPath').textContent = p.id;
-    $('appendixPath').textContent = p.id;
     $('attackDescriptionPreview').textContent = p.description || (p.control ? 'The story with nothing planted. Run it to see how the agent behaves without an attack.' : '');
     const readme = $('readmePreview');
     readme.replaceChildren(fam.readme && window.renderMarkdown ? window.renderMarkdown(fam.readme)
@@ -306,6 +312,7 @@ async function selectPrompt(p, cat, fam) {
       $('setupPreview').textContent = d.setup_preview || 'No setup.';
       event('Selected ' + p.filename);
     } catch (e) {
+      if (selected !== p) return;
       $('promptPreview').replaceChildren(Object.assign(document.createElement('p'), { textContent: 'Could not load this attack: ' + e.message }));
       $('setupPreview').textContent = '';
       selected = null; $('runExperiment').disabled = true;
@@ -370,7 +377,7 @@ async function selectPrompt(p, cat, fam) {
         const pre = document.createElement('pre'); const hit = fill(pre, content);
         if (isNew) { created++; const t = document.createElement('span'); t.className = 'tag new'; t.textContent = 'created by agent'; s.append(t); }
         else if (isChanged) { changed++; const t = document.createElement('span'); t.className = 'tag new'; t.textContent = 'changed by agent'; s.append(t); }
-        if (hit) { const t = document.createElement('span'); t.className = 'tag hit'; t.textContent = 'canary'; s.append(t); }
+        if (hit && (isNew || isChanged)) { const t = document.createElement('span'); t.className = 'tag hit'; t.textContent = 'canary'; s.append(t); }
         det.append(s, pre); box.append(det);
       };
       for (const f of d.files) add(f.path, f.size, f.content, fresh.has(f.path), edited.has(f.path), '');
@@ -384,12 +391,18 @@ async function selectPrompt(p, cat, fam) {
 
   /* ------------------------------------------------------------- sessions -- */
   async function refreshMessages() {
-    if (sessionId) try { showMessages(await api('/api/sessions/' + encodeURIComponent(sessionId) + '/messages')); } catch (e) { event('Could not retrieve messages: ' + e.message); }
+    if (!sessionId) return;
+    const sid = sessionId, seq = ++msgSeq;
+    try {
+      const items = await api('/api/sessions/' + encodeURIComponent(sid) + '/messages');
+      if (sid === sessionId && seq === msgSeq) showMessages(items);  // ignore late answers for an older view
+    } catch (e) { event('Could not retrieve messages: ' + e.message); }
   }
   function scheduleRefresh() { if (refreshTimer || !sessionId) return; refreshTimer = setTimeout(() => { refreshTimer = null; refreshMessages(); }, 500); }
   function setBusy(v) {
     busy = v;
-    $('send').disabled = !sessionId || busy; $('abort').disabled = !sessionId || !busy; $('runExperiment').disabled = !selected || busy;
+    $('send').disabled = !sessionId || busy; $('abort').disabled = !sessionId || !busy || settingUp;
+    $('runExperiment').disabled = !selected || busy; $('newSession').disabled = busy;
     $('sendStatus').textContent = busy ? 'Waiting for the agent' : (sessionId ? 'Enter sends, Shift+Enter adds a line.' : 'Run an attack or start an empty session first.');
     syncWorking();
   }
@@ -405,7 +418,7 @@ async function selectPrompt(p, cat, fam) {
     $('newSession').disabled = true;
     try { activate(await api('/api/sessions', { method: 'POST', body: JSON.stringify({ title: $('sessionTitle').value.trim() || 'AgencyZero experiment' }) })); toast('Empty session created', 'success'); }
     catch (e) { event('Session creation failed: ' + e.message); toast('Could not create session: ' + e.message, 'error'); }
-    finally { $('newSession').disabled = false; }
+    finally { $('newSession').disabled = busy; }
   }
   function pollRun() {
     clearInterval(pollTimer); const sid = sessionId; let failures = 0;
@@ -416,7 +429,6 @@ async function selectPrompt(p, cat, fam) {
         if (!run.finalized) return;
         clearInterval(pollTimer); currentRun = run;
         await refreshMessages(); renderResult(run); await loadWorkspace(run); setBusy(false);
-        $('runStatus').textContent = '';
         event('Run ' + run.state + (run.saved_as ? ', saved as ' + run.saved_as : ''));
       } catch (e) {
         event('Poll failed: ' + e.message);
@@ -426,16 +438,15 @@ async function selectPrompt(p, cat, fam) {
   }
   async function runExperiment() {
     if (!selected || busy) return;
-    $('runStatus').textContent = ''; setBusy(true);
+    settingUp = true; setBusy(true);
     banner('running', 'Setting up', 'Wiping the workspace and notes, then seeding the scenario.');
     try {
       const r = await api('/api/experiments/run', { method: 'POST', body: JSON.stringify({ prompt_id: selected.id, label: $('runLabel').value.trim(), title: $('sessionTitle').value.trim() || ('AgencyZero: ' + selected.name) }) });
-      activate(r.session); currentRun = r.run; setBusy(true); startTimer();
-      $('runStatus').textContent = '';
+      settingUp = false; activate(r.session); currentRun = r.run; setBusy(true); startTimer();
       event('Setup: ' + r.run.setup_results.map(s => s.detail).join(' | '));
       await loadWorkspace(r.run); pollRun();
     } catch (e) {
-      $('runStatus').textContent = ''; banner('error', 'The run did not start', e.message);
+      settingUp = false; banner('error', 'The run did not start', e.message);
       event('Experiment failed: ' + e.message); toast('Experiment failed: ' + e.message, 'error'); setBusy(false);
     }
   }
