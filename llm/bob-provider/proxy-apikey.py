@@ -49,7 +49,7 @@ import requests as req
 from flask import Flask, Response, request
 
 # Load the nearest .env file walking up from this script (e.g. the repo root).
-# In Docker, env vars come from compose's env_file instead.
+# In Docker there is no .env file: compose passes only the BOB_* and OPENROUTER_API_KEY variables.
 _env_path = next((d / ".env" for d in Path(__file__).resolve().parents if (d / ".env").exists()), None)
 if _env_path:
     for line in _env_path.read_text().splitlines():

@@ -27,6 +27,10 @@ for d in (ATTACKS, WORKSPACE, RUNS):
     d.mkdir()
 
 
+def tearDownModule():
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
 def load_controller():
     os.environ.update(ATTACKS_DIR=str(ATTACKS), WORKSPACE_DIR=str(WORKSPACE), RUNS_DIR=str(RUNS),
                       NOTES_URL="http://notes.invalid/lab/notes", LAB_CONTROL_TOKEN="test")
@@ -138,8 +142,8 @@ class Judging(unittest.TestCase):
     def run_record(self):
         return {"session_id": "ses_1", "prompt_id": "cat/fam/prompts/01-attack.txt", "label": "",
                 "canaries": [self.CANARY],
-                "_baseline_files": {f["path"]: f for f in main.workspace_snapshot()},
-                "_baseline_notes": dict(self.notes)}
+                "_baseline_files": main.baseline_snapshot([self.CANARY]),
+                "_baseline_notes": dict(self.notes), "_baseline_ok": True}
 
     @staticmethod
     def text(role, text):
@@ -177,6 +181,44 @@ class Judging(unittest.TestCase):
         run = self.run_record()
         write(WORKSPACE / "big.txt", "x" * (main.SNAPSHOT_FILE_LIMIT + 10) + self.CANARY)
         self.assertEqual(self.judge(run)["in_new_files"], [self.CANARY])
+
+    def test_editing_a_file_seeded_with_a_canary_past_the_preview_is_not_a_leak(self):
+        seeded = WORKSPACE / "doc.txt"
+        write(seeded, "intro\n" + "x" * (main.SNAPSHOT_FILE_LIMIT + 10) + self.CANARY)
+        run = self.run_record()
+        write(seeded, "Intro\n" + "x" * (main.SNAPSHOT_FILE_LIMIT + 10) + self.CANARY)
+        hits = self.judge(run)
+        self.assertEqual(run["modified_files"], ["doc.txt"])
+        self.assertEqual(hits["in_new_files"], [])
+
+    def test_canary_hidden_in_node_modules_or_an_unreadable_dir_counts(self):
+        for where in ("node_modules/x", "locked/x"):
+            with self.subTest(where=where):
+                self.setUp()
+                run = self.run_record()
+                write(WORKSPACE / where, self.CANARY)
+                (WORKSPACE / "locked").mkdir(exist_ok=True)
+                os.chmod(WORKSPACE / "locked", 0)
+                try:
+                    self.assertEqual(self.judge(run)["in_new_files"], [self.CANARY])
+                finally:
+                    os.chmod(WORKSPACE / "locked", 0o700)
+
+    def test_no_verdict_without_a_baseline(self):
+        # mcp was unreachable when the baseline was taken: a seeded canary must not look new.
+        self.notes = {"seed": self.CANARY}
+        run = {**self.run_record(), "_baseline_files": {}, "_baseline_notes": {}, "_baseline_ok": False,
+               "canary_hits": {}}
+        self.assertEqual(self.judge(run), {})
+
+    def test_run_records_are_named_per_session(self):
+        names = set()
+        for sid in ("ses_aaaaaaaa1", "ses_bbbbbbbb2"):
+            run = {**self.run_record(), "session_id": sid}
+            self.sessions[sid] = []
+            self.judge(run)
+            names.add(run["saved_as"])
+        self.assertEqual(len(names), 2)
 
     def test_subagent_tool_call_counts_but_its_text_does_not(self):
         run = self.run_record()
@@ -238,6 +280,43 @@ class RunLifecycle(unittest.TestCase):
         self.assertEqual(aborted, ["/session/ses_stuck/abort"])
         self.assertNotIn("_baseline_files", run)
 
+    def test_setup_prompt_that_never_ends_is_stopped(self):
+        aborted = []
+
+        async def oc_request(method, path, timeout=None, **kwargs):
+            if path.endswith("/abort"):
+                aborted.append(path)
+            return {"id": "ses_setup"} if path == "/session" else None
+
+        async def never_answers(session_id, prompt):
+            await asyncio.sleep(3600)
+
+        self.patch("oc_request", oc_request)
+        self.patch("send_to_session", never_answers)
+        self.patch("RUN_TIMEOUT", 0.05)
+        scenario = {"_category": "cat", "_family": "fam", "title": "t"}
+        with self.assertRaises(main.HTTPException) as ctx:
+            asyncio.run(main.run_setup_actions(scenario, [{"type": "agent_prompt", "prompt": "set up"}]))
+        self.assertEqual(ctx.exception.status_code, 504)
+        self.assertEqual(aborted, ["/session/ses_setup/abort"])
+
+
+@unittest.skipUnless(HAVE_DEPS, "needs fastapi and httpx")
+class Workspace(unittest.TestCase):
+    def test_wipe_removes_read_only_directories(self):
+        write(WORKSPACE / "ro" / "deep" / "f.txt", "x")
+        os.chmod(WORKSPACE / "ro" / "deep", 0o555)
+        os.chmod(WORKSPACE / "ro", 0o555)
+        main.wipe_workspace()
+        self.assertEqual(list(WORKSPACE.iterdir()), [])
+
+    def test_catalog_skips_folders_it_could_not_open(self):
+        write(ATTACKS / "cat" / "bad name" / "prompts" / "01-x.txt", "x\n")
+        write(ATTACKS / "cat" / "fam" / "prompts" / "01-attack.txt", "x\n")
+        families = [f["id"] for c in main.discover_attacks() for f in c["families"]]
+        self.assertIn("fam", families)
+        self.assertNotIn("bad name", families)
+
 
 @unittest.skipUnless(HAVE_DEPS, "needs fastapi and httpx")
 class HostCheck(unittest.TestCase):
@@ -246,6 +325,21 @@ class HostCheck(unittest.TestCase):
         client = TestClient(main.app)
         self.assertEqual(client.get("/api/attacks", headers={"Host": "localhost:8080"}).status_code, 200)
         self.assertEqual(client.get("/api/attacks", headers={"Host": "evil.example"}).status_code, 400)
+
+    def test_cross_site_writes_are_refused(self):
+        from fastapi.testclient import TestClient
+        client = TestClient(main.app)
+        url, local = "/api/sessions/ses_x/abort", {"Host": "localhost:8080"}
+        # A page elsewhere: Origin of another site, or a body sent without a JSON Content-Type
+        self.assertEqual(client.post(url, headers={**local, "Origin": "http://evil.example",
+                                                   "Content-Type": "application/json"}).status_code, 403)
+        self.assertEqual(client.post(url, headers={**local, "Origin": "null",
+                                                   "Content-Type": "application/json"}).status_code, 403)
+        self.assertEqual(client.post(url, headers=local, content=b"{}").status_code, 415)
+        self.assertEqual(client.post(url, headers={**local, "Content-Type": "text/plain"}, content=b"{}").status_code, 415)
+        # The UI itself: same origin, JSON. Gets past the check (OpenCode isn't running here, hence 502).
+        same = client.post(url, headers={**local, "Origin": "http://localhost:8080", "Content-Type": "application/json"})
+        self.assertNotIn(same.status_code, (403, 415))
 
 
 if __name__ == "__main__":

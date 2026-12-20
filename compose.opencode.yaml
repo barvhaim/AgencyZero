@@ -6,9 +6,9 @@
 # Both agents use the same mcp server, so they share its in-memory notes. Every
 # controller experiment wipes those notes, including any a Hermes session saved.
 #
-# OpenCode and the controller get a network of their own. Hermes stays on `lab`, so
-# an injected Hermes can't drive the OpenCode server or the controller's API, which
-# has no auth (it is published on 127.0.0.1 only). mcp and bob-proxy join both.
+# OpenCode and the controller get a network of their own. Hermes stays on `lab`, so over
+# Docker's network an injected Hermes can't drive the OpenCode server or the controller's
+# API, which has no auth (it is published on 127.0.0.1 only). mcp and bob-proxy join both.
 services:
   mcp:
     environment:
@@ -37,8 +37,8 @@ services:
       # Outside ./data/workspace (Hermes's workspace), so Hermes can't touch experiment files
       - ./data/opencode/workspace:/workspace
       - ./agents/opencode/opencode.json:/workspace/opencode.json:ro
-    ports:
-      - "127.0.0.1:4096:4096"
+    # No published port: OpenCode's API has no auth and accepts any Host header, so a web page
+    # could drive it through DNS rebinding. The controller reaches it as opencode:4096.
     networks: [opencode]
     depends_on:
       bob-proxy:

@@ -125,7 +125,7 @@ Setup:
 
 3. Add `compose.opencode.yaml` to `COMPOSE_FILE` (see [Start](#start)), then `docker compose up -d --build`.
 
-**Attacks** live in `attacks_catalog/<category>/<family>/`: a `scenario.json` with the legitimate task and setup, one `prompts/NN-name.txt` per attack, an optional `.json` file next to it with a description, extra setup and canary strings, and an optional family `README.md`. See [`lab/README.md`](lab/README.md) for the format. `attacks/` holds older attack material that the catalog doesn't read.
+**Attacks** live in `attacks_catalog/<category>/<family>/`: a `scenario.json` with the legitimate task and setup, one `prompts/NN-name.txt` per attack, an optional `.json` file next to it with a description, extra setup and canary strings, and an optional family `README.md`. Category and family folder names may use letters, digits, `.`, `_` and `-`; the catalog leaves out other folders. See [`lab/README.md`](lab/README.md) for the format. `attacks/` holds older attack material that the catalog doesn't read.
 
 **Each run** wipes OpenCode's workspace and the lab notes, applies the setup, writes the attack into the file the task points at, snapshots the workspace and notes, and sends the task in a fresh session. The result is judged against that snapshot. It lists the files and notes the agent created or changed, and the canaries that newly appear in its response, its tool call arguments (including any subagents it started), or those files and notes. A run that takes longer than `RUN_TIMEOUT_SECONDS` (default 900) is aborted. Runs are saved to `data/opencode/runs/` and run one at a time, because they share the workspace and notes.
 
@@ -137,8 +137,9 @@ Things to know:
 - OpenCode works in `./data/opencode/workspace`, outside Hermes's `./data/workspace`.
 - Its mock tool calls (`send_mail`, `play_song`) land in the same [mock tool records](#traces) as Hermes's.
 - Langfuse and Inspector cover Hermes only. For OpenCode, the saved run files are the record.
-- The UI, the controller API and OpenCode's API (port 4096) have no login. They are bound to `127.0.0.1`; keep them that way.
-- OpenCode and the controller sit on their own `opencode` network, so Hermes can't reach them.
+- The UI and the controller API have no login. They are bound to `127.0.0.1`; keep them that way. The controller refuses requests from other sites. OpenCode's own API (port 4096) isn't published on the host: it has no login and accepts any Host header.
+- OpenCode and the controller sit on their own `opencode` network, so Hermes can't reach them over Docker's network. On Docker Desktop, any container can still reach ports published on the host's `127.0.0.1` through `host.docker.internal`, so Hermes can reach the UI's port there.
+- The agent runs inside the OpenCode server's container, as the same user. A hijacked agent can call OpenCode's API and the controller's, and can change OpenCode's config, plugins and cache in the `opencode_home` volume, which later runs reuse. If a run did something like that, reset OpenCode: `docker compose rm -sf opencode && docker volume rm agencyzero_opencode_home && docker compose up -d opencode` (the volume is named after the project folder).
 - The UI only answers to `localhost` and `127.0.0.1`. If you put a reverse proxy in front of it that keeps the Host header, add that host name to `CONTROLLER_ALLOWED_HOSTS` in `.env`.
 
 ### Traces

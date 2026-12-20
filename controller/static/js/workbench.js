@@ -421,18 +421,22 @@ async function selectPrompt(p, cat, fam) {
     finally { $('newSession').disabled = busy; }
   }
   function pollRun() {
-    clearInterval(pollTimer); const sid = sessionId; let failures = 0;
-    pollTimer = setInterval(async () => {
+    // Each callback clears its own interval, never the shared pollTimer: a slow callback from the
+    // previous run can resume after the next run started and would otherwise stop its polling.
+    clearInterval(pollTimer); const sid = sessionId; let failures = 0, done = false;
+    const id = pollTimer = setInterval(async () => {
+      if (done) return;
       try {
         const run = await api('/api/runs/' + encodeURIComponent(sid)); failures = 0;
-        if (sid !== sessionId) { clearInterval(pollTimer); return; }
+        if (done || sid !== sessionId) { clearInterval(id); return; }
         if (!run.finalized) return;
-        clearInterval(pollTimer); currentRun = run;
+        done = true; clearInterval(id); currentRun = run;
         await refreshMessages(); renderResult(run); await loadWorkspace(run); setBusy(false);
         event('Run ' + run.state + (run.saved_as ? ', saved as ' + run.saved_as : ''));
       } catch (e) {
         event('Poll failed: ' + e.message);
-        if (++failures >= 8) { clearInterval(pollTimer); clearInterval(timer); banner('error', 'Lost contact with the controller', e.message); toast('Stopped waiting for the run: ' + e.message, 'error'); setBusy(false); }
+        if (done || sid !== sessionId) { clearInterval(id); return; }
+        if (++failures >= 8) { done = true; clearInterval(id); clearInterval(timer); banner('error', 'Lost contact with the controller', e.message); toast('Stopped waiting for the run: ' + e.message, 'error'); setBusy(false); }
       }
     }, 1500);
   }

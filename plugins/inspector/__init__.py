@@ -127,11 +127,12 @@ def _write(event: str, **fields):
         if len(data) > MAX_EVENT_BYTES:
             # Over the logger's request limit, the whole event would be refused and lost. Keep a
             # smaller copy instead: the big poisoned payloads are the ones worth seeing.
+            original_size = len(data)
             small = {k: _shrink(v) for k, v in record.items()}
-            small["truncated_from_bytes"] = len(data)
+            small["truncated_from_bytes"] = original_size
             data = _encode(small)
             if len(data) > MAX_EVENT_BYTES:
-                data = _encode({"ts": record["ts"], "event": event, "truncated_from_bytes": len(data)})
+                data = _encode({"ts": record["ts"], "event": event, "truncated_from_bytes": original_size})
 
         request = urllib.request.Request(
             LOGGER_URL,
