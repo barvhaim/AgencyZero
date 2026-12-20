@@ -91,7 +91,7 @@ services:
     mem_limit: 256m
     pids_limit: 64
     volumes:
-      - ./attacks:/app/attacks:ro
+      - ./attacks_catalog:/app/attacks:ro
       - ./data/workspace/opencode:/workspace
       - ./data/runs:/app/runs
 
