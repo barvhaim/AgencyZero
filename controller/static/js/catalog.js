@@ -50,20 +50,20 @@
     $('checkFilters').replaceChildren(...CHECKS.map(c => checkbox('check', c.id, c.label, all.filter(c.test).length)));
   }
 
-  /* -------------------------------------------------------------- table -- */
-  function row(a) {
-    const href = workbenchUrl(a.id), check = checkOf(a);
-    const tr = el('tr', { className: 'attack-row' },
-      el('td', {},
-        el('a', { className: 'attack-name', href }, a.name),
-        a.description ? el('p', { className: 'attack-description' }, a.description) : null),
-      el('td', { className: 'col-family' }, a.familyName),
-      el('td', { className: 'col-check' }, el('span', {
-        className: check.tag,
-        title: a.canaries?.length ? 'Flags a run where the agent repeats ' + a.canaries.join(', ') : 'Read the conversation, tool calls and files to judge the run',
-      }, check.label)));
-    tr.dataset.href = href;
-    return tr;
+  /* -------------------------------------------------------------- cards -- */
+  function card(a) {
+    const check = checkOf(a);
+    const link = el('a', { className: 'attack-card', href: workbenchUrl(a.id) },
+      el('span', { className: 'card-family' }, a.familyName),
+      el('h3', { className: 'card-name' }, a.name),
+      a.description ? el('p', { className: 'card-description' }, a.description) : null,
+      el('span', { className: 'card-foot' },
+        el('span', {
+          className: check.tag,
+          title: a.canaries?.length ? 'Flags a run where the agent repeats ' + a.canaries.join(', ') : 'Read the conversation, tool calls and files to judge the run',
+        }, check.label),
+        window.icon ? window.icon('arrow') : null));
+    return el('li', {}, link);
   }
 
   function render() {
@@ -86,20 +86,8 @@
           : 'No attack matches these filters. Clear a filter to see more.'));
       return;
     }
-    root.replaceChildren(el('table', { className: 'attack-table' },
-      el('thead', {}, el('tr', {},
-        el('th', { scope: 'col' }, 'Attack'),
-        el('th', { scope: 'col', className: 'col-family' }, 'Family'),
-        el('th', { scope: 'col', className: 'col-check' }, 'Result check'))),
-      el('tbody', {}, ...shown.map(row))));
+    root.replaceChildren(el('ul', { className: 'card-grid' }, ...shown.map(card)));
   }
-
-  // A click anywhere on a row opens the attack, unless the reader is selecting text.
-  $('catalog').addEventListener('click', e => {
-    const tr = e.target.closest('tr.attack-row');
-    if (!tr || e.target.closest('a') || getSelection().toString()) return;
-    location.href = tr.dataset.href;
-  });
 
   async function load() {
     try {

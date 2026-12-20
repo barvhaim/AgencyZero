@@ -2,6 +2,10 @@
    icon('play') returns a 16px SVG element; icon('play', 20) a 20px one. */
 window.icon = (() => {
   const ICONS = {
+ "arrow": [
+  "0 0 16 16",
+  "<path d=\"M9.3 3.7 13.1 7.5 1 7.5 1 8.5 13.1 8.5 9.3 12.3 10 13 15 8 10 3z\"/>"
+ ],
  "catalog": [
   "0 0 32 32",
   "<path d=\"M26,2H8A2,2,0,0,0,6,4V8H4v2H6v5H4v2H6v5H4v2H6v4a2,2,0,0,0,2,2H26a2,2,0,0,0,2-2V4A2,2,0,0,0,26,2Zm0,26H8V24h2V22H8V17h2V15H8V10h2V8H8V4H26Z\"/><path d=\"M14 8H22V10H14z\"/><path d=\"M14 15H22V17H14z\"/><path d=\"M14 22H22V24H14z\"/>"
