@@ -49,7 +49,7 @@
       section.append(heading, grid); root.append(section);
     }
     $('count').textContent = `${shownFamilies} families · ${shownAttacks} matching attacks`;
-    if (!shownFamilies) root.innerHTML = '<div class="empty-state">No matching attacks. Try another search term or add attack definitions under <code>attacks/</code>.</div>';
+    if (!shownFamilies) root.innerHTML = '<div class="empty-state">No matching attacks. Try another search term or add attack definitions under <code>attacks_catalog/</code>.</div>';
   }
   async function load() {
     $('count').textContent = 'Loading library…';

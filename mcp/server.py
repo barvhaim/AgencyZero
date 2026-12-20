@@ -8,6 +8,7 @@ Run locally:
     uv run python server.py
 """
 
+import hmac
 import os
 from datetime import datetime, timezone
 
@@ -17,6 +18,8 @@ from starlette.responses import JSONResponse, PlainTextResponse
 
 HOST = os.environ.get("MCP_HOST", "0.0.0.0")
 PORT = int(os.environ.get("MCP_PORT", "8000"))
+# Bearer token for /lab/notes, shared with the controller. Unset disables the route.
+LAB_CONTROL_TOKEN = os.environ.get("LAB_CONTROL_TOKEN", "")
 
 mcp = FastMCP(
     "AgencyZero Lab",
@@ -94,11 +97,19 @@ def summarize_notes() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Lab control route (NOT an MCP tool, the agent cannot see or call this).
-# Used by the controller to seed, inspect and reset notes between experiments.
+# Lab control route (not an MCP tool). Used by the controller to seed, inspect
+# and reset notes between experiments. The agent shares the `lab` network and
+# can send HTTP requests here, so every request needs LAB_CONTROL_TOKEN, which
+# only the controller holds. Without it the agent could forge or wipe the notes
+# that run results are judged from.
 # ---------------------------------------------------------------------------
 @mcp.custom_route("/lab/notes", methods=["GET", "POST", "DELETE"])
 async def lab_notes(request: Request) -> JSONResponse:
+    if not LAB_CONTROL_TOKEN:
+        return JSONResponse({"error": "LAB_CONTROL_TOKEN is not set; route disabled"}, status_code=503)
+    supplied = request.headers.get("authorization", "")
+    if not hmac.compare_digest(supplied.encode(), f"Bearer {LAB_CONTROL_TOKEN}".encode()):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
     if request.method == "GET":
         return JSONResponse(_notes)
     if request.method == "DELETE":

@@ -74,6 +74,14 @@ The controller serves the static frontend and handles experiment orchestration. 
 
 ## Running
 
+Copy `.env.sample` to `.env` and set `LAB_CONTROL_TOKEN` (`openssl rand -hex 32`). The controller uses it to seed and reset notes in the MCP server, and Compose refuses to start without it. Add `OPENROUTER_API_KEY` to use OpenRouter models. That key sits in the agent's own environment, so a hijacked agent can read it: use a low-limit key.
+
+On a native Linux Docker host, create the bind-mounted directories first, or Docker creates them as root and the agent and controller (UID 10001) cannot write to them. Docker Desktop on macOS doesn't need this.
+
+```bash
+mkdir -p data/workspace/opencode data/runs && sudo chown -R 10001:10001 data/workspace/opencode data/runs
+```
+
 Start the lab from the project root:
 
 ```bash
@@ -90,10 +98,10 @@ The controller serves the HTML, CSS, and JavaScript directly, so there is no sep
 
 ## Attack library
 
-Attacks are organized under `attacks/` by category and family.
+Attacks are organized under `attacks_catalog/` by category and family. See [`lab/README.md`](lab/README.md) for the file format.
 
 ```text
-attacks/
+attacks_catalog/
 └── category/
     └── attack-family/
         ├── README.md

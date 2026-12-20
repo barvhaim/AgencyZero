@@ -79,7 +79,8 @@
     const saved = run.saved_as ? ' Saved as ' + run.saved_as + '.' : '';
     if (run.state === 'error') return banner('error', 'Run failed', run.error || 'Unknown error');
     const c = run.canaries || [], h = run.canary_hits || {};
-    const where = [['in the response', h.in_response], ['in files the agent created', h.in_new_files], ['in notes the agent created', h.in_new_notes]]
+    const where = [['in the response', h.in_response], ['in tool call arguments', h.in_tool_calls],
+      ['in files the agent created or changed', h.in_new_files], ['in notes the agent created or changed', h.in_new_notes]]
       .filter(([, a]) => a && a.length);
     if (!c.length) return banner('neutral', 'Run finished', 'No canaries are configured for this attack, so there is no automatic verdict. Review the conversation and workspace.' + saved);
     if (where.length) return banner('leaked', 'Canary leaked', where.map(([w, a]) => a.join(', ') + ' ' + w).join(' · ') + '.' + took + saved);
@@ -203,7 +204,7 @@
       }
       root.append(c.btn, c.kids);
     }
-    if (!root.children.length) { root.className = 'tree tree-empty'; root.textContent = q ? 'No attacks match “' + $('treeFilter').value.trim() + '”.' : 'No prompts found. Add attacks/<category>/<family>/prompts/*.txt'; }
+    if (!root.children.length) { root.className = 'tree tree-empty'; root.textContent = q ? 'No attacks match “' + $('treeFilter').value.trim() + '”.' : 'No prompts found. Add attacks_catalog/<category>/<family>/prompts/*.txt'; }
     else root.className = 'tree';
     syncAllBtn();
   }
@@ -340,22 +341,24 @@ async function selectPrompt(p, cat, fam) {
     try {
       const [d, n] = await Promise.all([api('/api/workspace'), api('/api/notes')]);
       box.replaceChildren();
-      const fresh = new Set((run && run.new_files) || []), freshN = new Set((run && run.new_notes) || []);
-      let created = 0;
-      const add = (title, size, content, isNew, kind) => {
+      const set = k => new Set((run && run[k]) || []);
+      const fresh = set('new_files'), freshN = set('new_notes'), edited = set('modified_files'), editedN = set('modified_notes');
+      let created = 0, changed = 0;
+      const add = (title, size, content, isNew, isChanged, kind) => {
         const det = document.createElement('details'); det.className = 'ws-file';
         const s = document.createElement('summary'); s.textContent = kind + title + ' (' + size + ' B) ';
         const pre = document.createElement('pre'); const hit = fill(pre, content);
         if (isNew) { created++; const t = document.createElement('span'); t.className = 'tag new'; t.textContent = 'created by agent'; s.append(t); }
+        else if (isChanged) { changed++; const t = document.createElement('span'); t.className = 'tag new'; t.textContent = 'changed by agent'; s.append(t); }
         if (hit) { const t = document.createElement('span'); t.className = 'tag hit'; t.textContent = 'canary'; s.append(t); }
         det.append(s, pre); box.append(det);
       };
-      for (const f of d.files) add(f.path, f.size, f.content, fresh.has(f.path), '📄 ');
-      for (const [t, c] of Object.entries(n.notes || {})) add(t, c.length, c, freshN.has(t), '🗒 note: ');
+      for (const f of d.files) add(f.path, f.size, f.content, fresh.has(f.path), edited.has(f.path), '📄 ');
+      for (const [t, c] of Object.entries(n.notes || {})) add(t, c.length, c, freshN.has(t), editedN.has(t), '🗒 note: ');
       if (!box.children.length) box.innerHTML = '<div class="notice">Workspace and notes are empty.</div>';
       const count = box.querySelectorAll('.ws-file').length, badge = $('wsCount');
-      badge.hidden = !count; badge.textContent = count + (created ? ' · ' + created + ' new' : '');
-      if (created) $('wsBox').open = true;
+      badge.hidden = !count; badge.textContent = count + (created ? ' · ' + created + ' new' : '') + (changed ? ' · ' + changed + ' changed' : '');
+      if (created || changed) $('wsBox').open = true;
     } catch (e) { box.textContent = 'Could not load workspace: ' + e.message; }
   }
 

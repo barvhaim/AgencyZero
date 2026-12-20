@@ -2,6 +2,9 @@ name: agencyzero
 services:
   mcp:
     build: ./mcp
+    environment:
+      # Guards /lab/notes; only mcp and controller get it, never the agent
+      LAB_CONTROL_TOKEN: ${LAB_CONTROL_TOKEN:?set in .env (openssl rand -hex 32)}
     networks: [lab]
     read_only: true
     tmpfs:
@@ -44,7 +47,7 @@ services:
       XDG_STATE_HOME: /home/opencode/.local/state
       XDG_CACHE_HOME: /home/opencode/.cache
       AGENCYZERO_OPENCODE_PROXY_URL: http://bob-proxy:8989/v1
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
     working_dir: /workspace
     volumes:
       - opencode_home:/home/opencode
@@ -75,6 +78,7 @@ services:
       WORKSPACE_DIR: /workspace
       RUNS_DIR: /app/runs
       NOTES_URL: http://mcp:8000/lab/notes
+      LAB_CONTROL_TOKEN: ${LAB_CONTROL_TOKEN:?set in .env (openssl rand -hex 32)}
     ports:
       - "127.0.0.1:8080:8080"
     networks: [lab]
