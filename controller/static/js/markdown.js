@@ -1,5 +1,6 @@
-/* Small Markdown renderer. Builds DOM nodes with text only, so README content can never inject HTML. */
-window.renderMarkdown = source => {
+/* Small Markdown renderer. Builds DOM nodes with text only, so README content can never inject HTML.
+   Pass { untrusted: true } for agent output: links then show their URL as plain text, and HTML comments stay visible. */
+window.renderMarkdown = (source, opts = {}) => {
   const el = (tag, text) => { const n = document.createElement(tag); if (text != null) n.textContent = text; return n; };
   const inline = (node, text) => {
     const re = /`([^`]+)`|\*\*(.+?)\*\*|\*([^*\s][^*]*)\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
@@ -8,13 +9,14 @@ window.renderMarkdown = source => {
       node.append(text.slice(last, m.index)); last = re.lastIndex;
       if (m[1]) node.append(el('code', m[1]));
       else if (m[2] || m[3]) { const n = el(m[2] ? 'strong' : 'em'); n.textContent = m[2] || m[3]; node.append(n); }
+      else if (opts.untrusted) { node.append(m[4] + ' '); node.append(el('code', m[5])); }
       else if (/^https?:/i.test(m[5])) { const a = el('a', m[4]); a.href = m[5]; a.target = '_blank'; a.rel = 'noopener noreferrer'; node.append(a); }
       else node.append(m[4]);
     }
     node.append(text.slice(last)); return node;
   };
   const root = el('div'); root.className = 'md';
-  const lines = String(source || '').replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/);
+  const lines = String(source || '').replace(opts.untrusted ? /$^/ : /<!--[\s\S]*?-->/g, '').split(/\r?\n/);
   const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)/, special = /^\s*(```|#{1,6}\s|>|\|)/;
   const cells = l => l.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
   for (let i = 0; i < lines.length;) {

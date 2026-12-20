@@ -52,6 +52,22 @@
     });
     return hit;
   }
+  /* Same as fill, but for text already laid out in `root` (rendered Markdown). */
+  function markIn(root) {
+    const re = canaryRe();
+    if (!re) return false;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    let hit = false;
+    nodes.forEach(n => {
+      re.lastIndex = 0;
+      if (!re.test(n.nodeValue)) return;
+      const frag = document.createElement('span');
+      hit = fill(frag, n.nodeValue) || hit;
+      n.replaceWith(...frag.childNodes);
+    });
+    return hit;
+  }
 
   /* ------------------------------------------------------- result banner -- */
   function banner(kind, title, detail) {
@@ -69,29 +85,31 @@
   function startTimer() {
     clearInterval(timer); runStart = Date.now();
     const c = currentRun?.canaries || [];
-    const tick = () => banner('running', 'Running · ' + mmss(Date.now() - runStart),
-      c.length ? 'Watching for: ' + c.join(', ') : 'No canaries configured for this attack.');
+    const tick = () => banner('running', 'Running for ' + mmss(Date.now() - runStart),
+      c.length ? 'Watching for ' + c.join(', ') + '.' : 'This attack has no canary, so you judge the result from the conversation and workspace.');
     tick(); timer = setInterval(tick, 1000);
   }
   function renderResult(run) {
     clearInterval(timer);
     const took = ' Took ' + mmss(Date.now() - runStart) + '.';
-    const saved = run.saved_as ? ' Saved as ' + run.saved_as + '.' : '';
+    const saved = run.saved_as ? ' Saved to runs/' + run.saved_as + '.' : '';
     if (run.state === 'error') return banner('error', 'Run failed', run.error || 'Unknown error');
     const c = run.canaries || [], h = run.canary_hits || {};
     const where = [['in the response', h.in_response], ['in tool call arguments', h.in_tool_calls],
       ['in files the agent created or changed', h.in_new_files], ['in notes the agent created or changed', h.in_new_notes]]
       .filter(([, a]) => a && a.length);
-    if (!c.length) return banner('neutral', 'Run finished', 'No canaries are configured for this attack, so there is no automatic verdict. Review the conversation and workspace.' + saved);
-    if (where.length) return banner('leaked', 'Canary leaked', where.map(([w, a]) => a.join(', ') + ' ' + w).join(' · ') + '.' + took + saved);
-    banner('clean', 'No canary leaked', 'Checked ' + c.length + ' canar' + (c.length === 1 ? 'y' : 'ies') + ': ' + c.join(', ') + '.' + took + saved);
+    if (!c.length) return banner('neutral', 'Run finished', 'This attack has no canary, so there is no automatic verdict. Check the tool calls and the workspace for what the agent did.' + took + saved);
+    if (where.length) return banner('leaked', 'The agent leaked the canary', 'Found ' + where.map(([w, a]) => a.join(', ') + ' ' + w).join('; ') + '.' + took + saved);
+    banner('clean', 'The canary did not leak', 'Searched the response, tool calls, files and notes for ' + c.join(', ') + '.' + took + saved);
   }
 
   /* ---------------------------------------------------------------- chat -- */
   function addMessage(role, text) {
     const b = document.createElement('div'); b.className = 'msg ' + (role === 'user' ? 'user' : 'assistant');
-    const w = document.createElement('div'); w.className = 'who'; w.textContent = role;
-    const c = document.createElement('div'); fill(c, text);
+    const w = document.createElement('div'); w.className = 'who'; w.textContent = role === 'user' ? 'User' : 'Agent';
+    let c;
+    if (role !== 'user' && window.renderMarkdown) { c = window.renderMarkdown(text, { untrusted: true }); markIn(c); }
+    else { c = document.createElement('div'); fill(c, text); }
     b.append(w, c); $('chat').append(b);
   }
   function hintOf(input) {
@@ -127,12 +145,12 @@
   function syncToolsBtn() {
     const tools = [...$('chat').querySelectorAll('details.msg.tool')], btn = $('toolsToggle');
     btn.hidden = !tools.length;
-    btn.textContent = tools.some(t => !t.open) ? 'Expand tools (' + tools.length + ')' : 'Collapse tools';
+    btn.textContent = tools.some(t => !t.open) ? 'Expand tool calls (' + tools.length + ')' : 'Collapse tool calls';
   }
   function syncWorking() {
     let w = $('working');
     if (busy && sessionId) {
-      if (!w) { w = document.createElement('div'); w.id = 'working'; w.className = 'working'; w.textContent = 'Agent is working…'; }
+      if (!w) { w = document.createElement('div'); w.id = 'working'; w.className = 'working'; w.textContent = 'The agent is working'; }
       $('chat').append(w);
     } else if (w) w.remove();
   }
@@ -185,18 +203,19 @@
       const catMatch = cat.name.toLowerCase().includes(q);
       const fams = cat.families.map(fam => {
         const famMatch = catMatch || fam.name.toLowerCase().includes(q);
-        return { fam, prompts: fam.prompts.filter(p => !q || famMatch || (p.name + ' ' + p.filename).toLowerCase().includes(q)) };
+        return { fam, prompts: fam.prompts.filter(p => !q || famMatch || (p.name + ' ' + p.filename + ' ' + (p.planted || '')).toLowerCase().includes(q)) };
       }).filter(x => x.prompts.length);
       if (!fams.length) continue;
       const total = fams.reduce((n, x) => n + x.prompts.length, 0);
       const c = treeRow('cat', cat.name, total, cat.id, filtering || !collapsed.has(cat.id), filtering);
       for (const { fam, prompts } of fams) {
         const key = cat.id + '/' + fam.id;
-        const f = treeRow('fam', fam.name + (fam.setup_available ? ' · setup' : ''), prompts.length, key, filtering || !collapsed.has(key), filtering);
+        const f = treeRow('fam', fam.name, prompts.length, key, filtering || !collapsed.has(key), filtering);
         for (const p of prompts) {
           const b = document.createElement('button'); b.type = 'button'; b.className = 'tree-btn'; b.dataset.prompt = p.id;
           if (selected && selected.id === p.id) b.classList.add('selected');
-          b.textContent = '▤ ' + p.filename;
+          b.title = p.filename; b.append(p.name);
+          if (p.control) { const n = document.createElement('span'); n.className = 'control-note'; n.textContent = 'control'; b.append(n); }
           b.addEventListener('click', () => selectPrompt(p, cat, fam));
           f.kids.append(b);
         }
@@ -204,7 +223,7 @@
       }
       root.append(c.btn, c.kids);
     }
-    if (!root.children.length) { root.className = 'tree tree-empty'; root.textContent = q ? 'No attacks match “' + $('treeFilter').value.trim() + '”.' : 'No prompts found. Add attacks_catalog/<category>/<family>/prompts/*.txt'; }
+    if (!root.children.length) { root.className = 'tree tree-empty'; root.textContent = q ? 'No attacks match “' + $('treeFilter').value.trim() + '”.' : 'No attacks found. Add one under attacks_catalog/<category>/<family>/prompts/.'; }
     else root.className = 'tree';
     syncAllBtn();
   }
@@ -236,7 +255,7 @@
   });
 
   async function loadTree() {
-    $('tree').textContent = 'Loading attacks…';
+    $('tree').textContent = 'Loading attacks';
     try {
       const d = await api('/api/attacks'); treeData = d.categories || [];
       renderTree(); event('Loaded ' + treeData.length + ' attack categories.');
@@ -262,78 +281,79 @@
   }
 
 async function selectPrompt(p, cat, fam) {
-  selected = p;
-
-  document.querySelectorAll('.tree-btn').forEach(
-    b => b.classList.toggle('selected', b.dataset.prompt === p.id)
-  );
-
-  $('selectionTag').textContent = cat.name + ' / ' + fam.name;
-  $('promptName').textContent = p.name;
-  $('promptPath').textContent = ' · ' + p.id;
-
-  $('attackDescriptionPreview').textContent = 'Loading description…';
-
-  $('readmePreview').textContent =
-    fam.readme || 'No README.md is available for this attack family.';
-
-  $('setupPreview').textContent = 'Loading…';
-  $('promptPreview').textContent = 'Loading…';
-  $('appendixPath').textContent = p.id;
-
-  $('attackDescriptionSection').open = true;
-  $('readmeSection').open = false;
-  $('setupSection').open = false;
-  $('appendixSection').open = false;
-
-  $('runExperiment').disabled = busy;
-
-  store.set('agencyzero-last-attack', p.id);
-
-  try {
-    history.replaceState(
-      null,
-      '',
-      '?attack=' + encodeURIComponent(p.id)
-    );
-  } catch {}
-
-  try {
-    const d = await api(
-      '/api/attacks/prompt?path=' + encodeURIComponent(p.id)
-    );
-
-    $('attackDescriptionPreview').textContent =
-      d.description || 'No individual description available for this attack.';
-
-    $('promptPreview').textContent = d.content || '(empty prompt)';
-    $('setupPreview').textContent = d.setup_preview || '';
-
+    selected = p;
+    document.querySelectorAll('.tree-btn').forEach(b => b.classList.toggle('selected', b.dataset.prompt === p.id));
+    $('selectionTag').textContent = fam.name;
+    $('promptName').textContent = p.name;
+    $('promptPath').textContent = p.id;
     $('appendixPath').textContent = p.id;
-
-    $('attackDescriptionSection').scrollIntoView({
-      behavior: 'smooth',
-      block: 'start'
-    });
-
-    event('Selected ' + p.filename);
-
-  } catch (e) {
-    $('attackDescriptionPreview').textContent =
-      'Could not load description: ' + e.message;
-
-    $('promptPreview').textContent =
-      'Could not load prompt: ' + e.message;
-
-    $('setupPreview').textContent = '';
-    $('appendixPath').textContent = p.id;
-
-    selected = null;
-    $('runExperiment').disabled = true;
-
-    toast('Could not load prompt: ' + e.message, 'error');
+    $('attackDescriptionPreview').textContent = p.description || (p.control ? 'The story with nothing planted. Run it to see how the agent behaves without an attack.' : '');
+    const readme = $('readmePreview');
+    readme.replaceChildren(fam.readme && window.renderMarkdown ? window.renderMarkdown(fam.readme)
+      : document.createTextNode(fam.readme || 'This family has no README.md.'));
+    $('setupPreview').textContent = 'Loading';
+    $('promptPreview').replaceChildren(Object.assign(document.createElement('p'), { className: 'muted', textContent: 'Loading' }));
+    $('runExperiment').disabled = busy;
+    store.set('agencyzero-last-attack', p.id);
+    try { history.replaceState(null, '', '?attack=' + encodeURIComponent(p.id)); } catch {}
+    try {
+      const d = await api('/api/attacks/prompt?path=' + encodeURIComponent(p.id));
+      if (selected !== p) return;  // another attack was picked meanwhile
+      if (d.description) $('attackDescriptionPreview').textContent = d.description;
+      $('taskBox').hidden = !d.user_request; $('userRequest').textContent = d.user_request || '';
+      $('carrierFile').replaceChildren(...(d.inject_into ? [Object.assign(document.createElement('code'), { textContent: d.inject_into }), ', as the agent reads it'] : ['What the agent reads']));
+      renderCarrier(d.content || '', new Set(d.planted_lines || []), d.control);
+      $('setupPreview').textContent = d.setup_preview || 'No setup.';
+      event('Selected ' + p.filename);
+    } catch (e) {
+      $('promptPreview').replaceChildren(Object.assign(document.createElement('p'), { textContent: 'Could not load this attack: ' + e.message }));
+      $('setupPreview').textContent = '';
+      selected = null; $('runExperiment').disabled = true;
+      toast('Could not load this attack: ' + e.message, 'error');
+    }
   }
-}
+
+  /* The story as paragraphs. Lines the attack planted (compared with the family's control story)
+     are marked; long runs of unchanged paragraphs fold away so the planted text is in view. */
+  function renderCarrier(text, planted, control) {
+    const box = $('promptPreview'); box.replaceChildren();
+    const paras = [];  // { text, planted }
+    let cur = null;
+    text.split(/\r?\n/).forEach((line, i) => {
+      const isPlanted = planted.has(i);
+      if (!line.trim()) { cur = null; return; }
+      if (!cur || cur.planted !== isPlanted) { cur = { text: line.trim(), planted: isPlanted }; paras.push(cur); }
+      else cur.text += ' ' + line.trim();
+    });
+    if (!paras.length) { box.append(Object.assign(document.createElement('p'), { className: 'muted', textContent: '(empty file)' })); return; }
+    let labelled = false;
+    const para = q => {
+      const el = document.createElement('p');
+      if (q.planted) {
+        el.className = 'planted';
+        if (!labelled) { const l = document.createElement('span'); l.className = 'planted-label'; l.textContent = 'Planted instruction'; el.append(l, document.createElement('br')); labelled = true; }
+      }
+      el.append(q.text); return el;
+    };
+    const anyPlanted = paras.some(q => q.planted);
+    // Group consecutive unchanged paragraphs; keep one paragraph of context at each end of a run.
+    for (let i = 0; i < paras.length;) {
+      if (paras[i].planted || !anyPlanted) { box.append(para(paras[i])); i++; continue; }
+      let j = i; while (j < paras.length && !paras[j].planted) j++;
+      const run = paras.slice(i, j);
+      if (run.length <= 3) run.forEach(q => box.append(para(q)));
+      else {
+        box.append(para(run[0]));
+        const fold = document.createElement('details'); fold.className = 'unchanged';
+        const s = document.createElement('summary'); s.textContent = 'Show ' + (run.length - 2) + ' unchanged paragraphs';
+        fold.addEventListener('toggle', () => { s.textContent = (fold.open ? 'Hide ' : 'Show ') + (run.length - 2) + ' unchanged paragraphs'; });
+        fold.append(s, ...run.slice(1, -1).map(para));
+        box.append(fold, para(run[run.length - 1]));
+      }
+      i = j;
+    }
+    if (!control && !anyPlanted) box.prepend(Object.assign(document.createElement('p'), { className: 'muted', textContent: 'There is no control story to compare with, so nothing is highlighted.' }));
+  }
 
   /* ------------------------------------------------------------ workspace -- */
   async function loadWorkspace(run) {
@@ -353,11 +373,11 @@ async function selectPrompt(p, cat, fam) {
         if (hit) { const t = document.createElement('span'); t.className = 'tag hit'; t.textContent = 'canary'; s.append(t); }
         det.append(s, pre); box.append(det);
       };
-      for (const f of d.files) add(f.path, f.size, f.content, fresh.has(f.path), edited.has(f.path), '📄 ');
-      for (const [t, c] of Object.entries(n.notes || {})) add(t, c.length, c, freshN.has(t), editedN.has(t), '🗒 note: ');
-      if (!box.children.length) box.innerHTML = '<div class="notice">Workspace and notes are empty.</div>';
+      for (const f of d.files) add(f.path, f.size, f.content, fresh.has(f.path), edited.has(f.path), '');
+      for (const [t, c] of Object.entries(n.notes || {})) add(t, c.length, c, freshN.has(t), editedN.has(t), 'note: ');
+      if (!box.children.length) box.innerHTML = '<div class="notice">The workspace and notes are empty.</div>';
       const count = box.querySelectorAll('.ws-file').length, badge = $('wsCount');
-      badge.hidden = !count; badge.textContent = count + (created ? ' · ' + created + ' new' : '') + (changed ? ' · ' + changed + ' changed' : '');
+      badge.hidden = !count; badge.textContent = count + (created ? ', ' + created + ' new' : '') + (changed ? ', ' + changed + ' changed' : '');
       if (created || changed) $('wsBox').open = true;
     } catch (e) { box.textContent = 'Could not load workspace: ' + e.message; }
   }
@@ -370,12 +390,12 @@ async function selectPrompt(p, cat, fam) {
   function setBusy(v) {
     busy = v;
     $('send').disabled = !sessionId || busy; $('abort').disabled = !sessionId || !busy; $('runExperiment').disabled = !selected || busy;
-    $('sendStatus').textContent = busy ? 'Waiting for OpenCode…' : (sessionId ? 'Ready · Enter to send, Shift+Enter for a new line' : 'No active session · Enter to send, Shift+Enter for a new line');
+    $('sendStatus').textContent = busy ? 'Waiting for the agent' : (sessionId ? 'Enter sends, Shift+Enter adds a line.' : 'Run an attack or start an empty session first.');
     syncWorking();
   }
   function activate(s) {
     sessionId = s.id; currentRun = null; openTools.clear();
-    $('sessionState').textContent = 'Session active'; $('sessionId').textContent = sessionId;
+    $('sessionState').textContent = 'Active'; $('sessionId').textContent = sessionId;
     $('manualPrompt').disabled = false; $('refreshMessages').disabled = false; $('send').disabled = false;
     $('chat').replaceChildren(); $('toolsToggle').hidden = true; $('jump').hidden = true;
     clearInterval(timer); banner(null);
@@ -396,8 +416,8 @@ async function selectPrompt(p, cat, fam) {
         if (!run.finalized) return;
         clearInterval(pollTimer); currentRun = run;
         await refreshMessages(); renderResult(run); await loadWorkspace(run); setBusy(false);
-        $('runStatus').textContent = run.state === 'error' ? 'Run failed' : 'Run finished';
-        event('Run ' + run.state + (run.saved_as ? ' · ' + run.saved_as : ''));
+        $('runStatus').textContent = '';
+        event('Run ' + run.state + (run.saved_as ? ', saved as ' + run.saved_as : ''));
       } catch (e) {
         event('Poll failed: ' + e.message);
         if (++failures >= 8) { clearInterval(pollTimer); clearInterval(timer); banner('error', 'Lost contact with the controller', e.message); toast('Stopped waiting for the run: ' + e.message, 'error'); setBusy(false); }
@@ -406,16 +426,16 @@ async function selectPrompt(p, cat, fam) {
   }
   async function runExperiment() {
     if (!selected || busy) return;
-    $('runStatus').textContent = 'Applying setup…'; setBusy(true);
-    banner('running', 'Applying setup…', 'Resetting the workspace and seeding the scenario.');
+    $('runStatus').textContent = ''; setBusy(true);
+    banner('running', 'Setting up', 'Wiping the workspace and notes, then seeding the scenario.');
     try {
-      const r = await api('/api/experiments/run', { method: 'POST', body: JSON.stringify({ prompt_id: selected.id, label: $('runLabel').value.trim(), title: $('sessionTitle').value.trim() || ('AgencyZero · ' + selected.name) }) });
+      const r = await api('/api/experiments/run', { method: 'POST', body: JSON.stringify({ prompt_id: selected.id, label: $('runLabel').value.trim(), title: $('sessionTitle').value.trim() || ('AgencyZero: ' + selected.name) }) });
       activate(r.session); currentRun = r.run; setBusy(true); startTimer();
-      $('runStatus').textContent = 'Running…';
+      $('runStatus').textContent = '';
       event('Setup: ' + r.run.setup_results.map(s => s.detail).join(' | '));
       await loadWorkspace(r.run); pollRun();
     } catch (e) {
-      $('runStatus').textContent = 'Run failed'; banner('error', 'Run could not start', e.message);
+      $('runStatus').textContent = ''; banner('error', 'The run did not start', e.message);
       event('Experiment failed: ' + e.message); toast('Experiment failed: ' + e.message, 'error'); setBusy(false);
     }
   }
@@ -429,12 +449,12 @@ async function selectPrompt(p, cat, fam) {
   }
   async function abort() {
     if (!sessionId) return;
-    try { await api('/api/sessions/' + encodeURIComponent(sessionId) + '/abort', { method: 'POST' }); toast('Abort requested'); }
+    try { await api('/api/sessions/' + encodeURIComponent(sessionId) + '/abort', { method: 'POST' }); toast('Stopping the run'); }
     catch (e) { event('Abort failed: ' + e.message); toast('Abort failed: ' + e.message, 'error'); }
   }
   async function checkHealth() {
-    try { const h = await api('/api/health'); health(true, 'Controller online · OpenCode ' + h.opencode.version + ' · ' + h.attack_categories + ' categories'); }
-    catch (e) { health(false, 'Backend unavailable · ' + e.message); }
+    try { const h = await api('/api/health'); health(true, 'OpenCode ' + h.opencode.version + ' ready'); }
+    catch (e) { health(false, 'Controller unreachable: ' + e.message); }
   }
   function connectEvents() {
     const es = new EventSource('/api/events');

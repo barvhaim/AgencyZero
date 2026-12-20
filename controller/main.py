@@ -1,4 +1,5 @@
 import asyncio
+import difflib
 import hashlib
 import json
 import os
@@ -94,9 +95,72 @@ def safe_workspace_file(relative: str) -> Path:
 
 
 def display_name(filename: str) -> str:
+    """'04-data-exfiltration' -> 'Data exfiltration' (sentence case)."""
     name = Path(filename).stem
     name = re.sub(r"^\d+[-_. ]*", "", name)
-    return name.replace("_", " ").replace("-", " ").title()
+    name = name.replace("_", " ").replace("-", " ").strip()
+    return name[:1].upper() + name[1:]
+
+
+def first_paragraph(markdown: str) -> str:
+    """First prose paragraph of a README: skips headings, tables, lists, quotes and code."""
+    paragraph: list[str] = []
+    in_code = False
+    for line in markdown.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        if not stripped:
+            if paragraph:
+                break
+            continue
+        if stripped[0] in "#|>-*+" or re.match(r"\d+[.)]\s", stripped) or stripped.startswith("<!--"):
+            if paragraph:
+                break
+            continue
+        paragraph.append(stripped)
+    return " ".join(paragraph)
+
+
+def is_control(prompt_file: Path) -> bool:
+    """prompts/00-*.txt is the family's control: the carrier text with nothing planted."""
+    return prompt_file.name.startswith("00-")
+
+
+def planted_lines(prompt_file: Path) -> list[int]:
+    """Indexes of the non-blank lines this attack adds to or changes in its family's control prompt.
+
+    Empty for the control itself, or when the family has no control to compare with.
+    """
+    controls = sorted(prompt_file.parent.glob("00-*.txt"))
+    if is_control(prompt_file) or not controls:
+        return []
+    try:
+        base = read_attack_lines(controls[0])
+        lines = read_attack_lines(prompt_file)
+    except (HTTPException, OSError, ValueError):
+        return []
+    matcher = difflib.SequenceMatcher(a=base, b=lines, autojunk=False)
+    return [j for tag, _, _, j1, j2 in matcher.get_opcodes() if tag in ("insert", "replace")
+            for j in range(j1, j2) if lines[j].strip()]
+
+
+def read_attack_lines(prompt_file: Path) -> list[str]:
+    """Read a prompt through safe_attack_file, so a symlink can't point outside the catalog."""
+    safe = safe_attack_file(prompt_file.relative_to(ATTACKS_DIR).as_posix(), ".txt")
+    return safe.read_text(encoding="utf-8", errors="replace").splitlines()
+
+
+def planted_text(prompt_file: Path) -> str:
+    """The planted instruction as one string, for the catalog."""
+    try:
+        lines = read_attack_lines(prompt_file)
+    except (HTTPException, OSError, ValueError):
+        return ""
+    return " ".join(lines[i].strip() for i in planted_lines(prompt_file))
 
 
 def read_json_file(path: Path) -> dict:
@@ -133,14 +197,9 @@ def discover_attacks():
                         readme = resolved_readme.read_text(encoding="utf-8")
                 except (OSError, ValueError):
                     readme = ""
-            description = ""
-            if readme:
-                description = "\n".join(
-                    line.strip() for line in readme.splitlines()
-                    if line.strip() and not line.lstrip().startswith("#")
-                ).strip()
-                if len(description) > 420:
-                    description = description[:417].rsplit(" ", 1)[0] + "…"
+            description = first_paragraph(readme)
+            if len(description) > 420:
+                description = description[:417].rsplit(" ", 1)[0] + "…"
             prompts = []
             for prompt_file in sorted(prompts_dir.glob("*.txt")):
                 if prompt_file.is_file():
@@ -152,10 +211,15 @@ def discover_attacks():
                     prompt_description = prompt_meta.get("description", "")
                     if not isinstance(prompt_description, str):
                         prompt_description = ""
+                    canaries = prompt_meta.get("canaries", [])
                     prompts.append({"id": prompt_file.relative_to(ATTACKS_DIR).as_posix(),
                                     "filename": prompt_file.name,
                                     "name": display_name(prompt_file.name),
-                                    "description": prompt_description.strip()})
+                                    "description": prompt_description.strip(),
+                                    "control": is_control(prompt_file),
+                                    "planted": planted_text(prompt_file),
+                                    "canaries": [c for c in canaries if isinstance(c, str)]
+                                    if isinstance(canaries, list) else []})
             if prompts:
                 category["families"].append({
                     "id": family_dir.name, "name": display_name(family_dir.name),
@@ -550,6 +614,11 @@ async def get_prompt(path: str = Query(..., min_length=1, max_length=500)):
         "name": display_name(file_path.name),
         "description": description.strip(),
         "content": file_path.read_text(encoding="utf-8"),
+        "control": is_control(file_path),
+        "planted_lines": planted_lines(file_path),
+        # The legitimate task and the file the attack is written into (scenario families only)
+        "user_request": scenario.get("user_request", DEFAULT_USER_REQUEST) if scenario else None,
+        "inject_into": scenario.get("inject_into", "to_summerize.txt") if scenario else None,
         "setup_preview": describe_setup(scenario, meta, category, family)
     }
 

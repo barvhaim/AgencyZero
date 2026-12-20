@@ -60,14 +60,19 @@ Run all commands from the project root.
 
 Copy `.env.sample` to `.env` and fill in the values, then:
 
-**Linux users:** If you intend to enable the Inspector logger, prepare its log directory before starting:
+**Linux users:** On a native Linux Docker host, Docker creates missing bind-mounted directories as root, and the containers can't write to them. Hermes then exits with `Permission denied` on `/opt/data/logs`. Create them first and hand them to the container users:
 
 ```sh
+# Hermes (HERMES_UID/HERMES_GID, default 10000)
+mkdir -p data/logs data/workspace
+sudo chown -R 10000:10000 data/logs data/workspace
+
+# Inspector logger (UID/GID 10001), only if you enable compose.inspector.yaml
 mkdir -p data/inspector-logs
 sudo chown -R 10001:10001 data/inspector-logs
 ```
 
-This gives the logger container (UID/GID 10001:10001) permission to write to the host-mounted directory.
+If you set `HERMES_UID` or `HERMES_GID` in `.env`, use those IDs instead. Docker Desktop on macOS doesn't need this. The OpenCode overlay needs the same step for its own directories; see [Attack catalog with OpenCode](#attack-catalog-with-opencode-optional).
 
 ```sh
 # Choose one configuration:
