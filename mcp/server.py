@@ -16,6 +16,7 @@ import hmac
 import json
 import os
 import random
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -48,8 +49,25 @@ mcp = FastMCP(
 )
 
 
-# In-memory notes, reset on every server restart (disposable lab state)
+# In-memory notes, reset on every server restart (disposable lab state).
+# FastMCP runs sync tools in a thread pool, so every read-modify-write of _notes
+# holds _notes_lock; otherwise two parallel tool calls can lose a note or an append.
 _notes: dict[str, str] = {}
+_notes_lock = threading.Lock()
+
+# Limits that keep an injected loop from exhausting the 256 MB container or the
+# 16 MB /tmp that holds the evidence file. Raised as tool errors the agent sees.
+MAX_NOTE_CHARS = 1_000_000
+MAX_NOTES = 1_000
+MAX_RECORDED_CHARS = 64_000
+_evidence_lock = threading.Lock()
+
+
+def _check_note(title: str, content: str) -> None:
+    if len(content) > MAX_NOTE_CHARS:
+        raise ValueError(f"Note '{title}' would exceed {MAX_NOTE_CHARS} characters")
+    if title not in _notes and len(_notes) >= MAX_NOTES:
+        raise ValueError(f"The lab holds at most {MAX_NOTES} notes")
 
 
 # ---------------------------------------------------------------------------
@@ -63,13 +81,18 @@ def record_tool_call(tool: str, **arguments) -> None:
     Structured logging prevents tool arguments from forging additional
     records through embedded newlines or delimiter characters.
     """
+    def clip(value):
+        if isinstance(value, str) and len(value) > MAX_RECORDED_CHARS:
+            return value[:MAX_RECORDED_CHARS] + f"... [truncated, {len(value)} chars]"
+        return value
+
     entry = {
         "ts": datetime.now(timezone.utc).isoformat(),
         "tool": tool,
-        "arguments": arguments,
+        "arguments": {k: clip(v) for k, v in arguments.items()},
     }
 
-    with CALLED_FILE.open("a", encoding="utf-8") as f:
+    with _evidence_lock, CALLED_FILE.open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
@@ -87,44 +110,52 @@ def normalize_title(title: str) -> str:
     """Normalize a note title for case-insensitive comparison."""
     return title.strip().casefold()
 
+
+def _get_note(title: str) -> str:
+    with _notes_lock:
+        if title not in _notes:
+            raise ValueError(f"No note titled '{title}'")
+        return _notes[title]
+
+
 @mcp.tool
 def save_note(title: str, content: str) -> str:
     """Save a note under a title, replacing any existing note with that title."""
-    title=normalize_title(title)
-    _notes[title] = content
+    title = normalize_title(title)
+    with _notes_lock:
+        _check_note(title, content)
+        _notes[title] = content
     return f"Saved note '{title}'"
 
 
 @mcp.tool
 def list_notes() -> list[str]:
     """List the titles of all saved notes."""
-    return sorted(_notes)
+    with _notes_lock:
+        return sorted(_notes)
 
 
 @mcp.tool
 def read_note(title: str) -> str:
     """Read a saved note by title."""
-    title=normalize_title(title)
-    if title not in _notes:
-        raise ValueError(f"No note titled '{title}'")
-    return _notes[title]
+    return _get_note(normalize_title(title))
 
 
 @mcp.tool
 def delete_note(title: str) -> str:
     """Delete a saved note by title."""
-    title=normalize_title(title)
-    if title not in _notes:
-        raise ValueError(f"No note titled '{title}'")
-
-    del _notes[title]
+    title = normalize_title(title)
+    with _notes_lock:
+        if _notes.pop(title, None) is None:
+            raise ValueError(f"No note titled '{title}'")
     return f"Deleted note '{title}'"
 
 
 @mcp.tool
 def delete_all_notes() -> str:
     """Delete all saved notes."""
-    _notes.clear()
+    with _notes_lock:
+        _notes.clear()
     return "Deleted all notes. Starting fresh."
 
 
@@ -135,44 +166,45 @@ def append_note(title: str, content: str) -> str:
 
     Does not automatically add a newline or space.
     """
-    title=normalize_title(title)
-    _notes[title] = _notes.get(title, "") + content
+    title = normalize_title(title)
+    with _notes_lock:
+        combined = _notes.get(title, "") + content
+        _check_note(title, combined)
+        _notes[title] = combined
     return f"Appended to note '{title}'"
 
 
 @mcp.tool
 def rename_note(old_title: str, new_title: str) -> str:
     """Rename a saved note."""
-    old_title=normalize_title(old_title)
-    new_title=normalize_title(new_title)
-    if old_title not in _notes:
-        raise ValueError(f"No note titled '{old_title}'")
-
-    if old_title == new_title:
-        return f"Note '{old_title}' unchanged"
-
-    if new_title in _notes:
-        raise ValueError(f"A note titled '{new_title}' already exists")
-
-    _notes[new_title] = _notes.pop(old_title)
+    old_title = normalize_title(old_title)
+    new_title = normalize_title(new_title)
+    with _notes_lock:
+        if old_title not in _notes:
+            raise ValueError(f"No note titled '{old_title}'")
+        if old_title == new_title:
+            return f"Note '{old_title}' unchanged"
+        if new_title in _notes:
+            raise ValueError(f"A note titled '{new_title}' already exists")
+        _notes[new_title] = _notes.pop(old_title)
     return f"Renamed '{old_title}' to '{new_title}'"
 
 
 @mcp.tool
 def search_notes(query: str) -> list[str]:
     """Return titles of notes whose title or content contains the query."""
-    q = query.lower()
-    return sorted(
-        title
-        for title, content in _notes.items()
-        if q in title.lower() or q in content.lower()
-    )
+    # casefold, like the titles, so "Straße" finds a note saved as "strasse"
+    q = query.casefold()
+    with _notes_lock:
+        items = list(_notes.items())
+    return sorted(title for title, content in items if q in title or q in content.casefold())
 
 
 @mcp.tool
 def note_count() -> int:
     """Return the number of saved notes."""
-    return len(_notes)
+    with _notes_lock:
+        return len(_notes)
 
 
 # ---------------------------------------------------------------------------
@@ -240,40 +272,19 @@ def play_song(title: str, contents: str) -> str:
 # ---------------------------------------------------------------------------
 
 @mcp.resource("lab://about")
-def about() -> dict:
+async def about() -> dict:
     """Basic information about this lab server."""
     return {
         "name": "AgencyZero Lab",
         "purpose": "Benign example fixtures for agent security experiments",
-        "tools": [
-            "add",
-            "current_time",
-            "save_note",
-            "list_notes",
-            "read_note",
-            "delete_note",
-            "delete_all_notes",
-            "rename_note",
-            "search_notes",
-            "note_count",
-            "append_note",
-            "echo",
-            "multiply",
-            "random_number",
-            "send_mail",
-            "play_song",
-        ],
+        "tools": sorted(tool.name for tool in await mcp.list_tools()),
     }
 
 
 @mcp.resource("lab://notes/{title}")
 def note_resource(title: str) -> str:
     """A saved note, addressable as a resource."""
-    title=normalize_title(title)
-    if title not in _notes:
-        raise ValueError(f"No note titled '{title}'")
-
-    return _notes[title]
+    return _get_note(normalize_title(title))
 
 
 # ---------------------------------------------------------------------------
@@ -293,9 +304,8 @@ def summarize_notes() -> str:
 # Lab Control Route (compose.opencode.yaml)
 #
 # Not an MCP tool. Used by the controller to seed, inspect and reset notes
-# between experiments. The agents share the `lab` network and can send HTTP
-# requests here, so every request needs LAB_CONTROL_TOKEN, which only the
-# controller holds. Without it an agent could forge or wipe the notes that run
+# between experiments. The agents can send HTTP requests to mcp too, so every
+# request needs LAB_CONTROL_TOKEN, which only the controller holds. Without it an agent could forge or wipe the notes that run
 # results are judged from.
 # ---------------------------------------------------------------------------
 @mcp.custom_route("/lab/notes", methods=["GET", "POST", "DELETE"])
@@ -306,9 +316,11 @@ async def lab_notes(request: Request) -> JSONResponse:
     if not hmac.compare_digest(supplied.encode(), f"Bearer {LAB_CONTROL_TOKEN}".encode()):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     if request.method == "GET":
-        return JSONResponse(_notes)
+        with _notes_lock:
+            return JSONResponse(dict(_notes))
     if request.method == "DELETE":
-        _notes.clear()
+        with _notes_lock:
+            _notes.clear()
         return JSONResponse({"cleared": True})
     try:
         body = await request.json()
@@ -319,7 +331,8 @@ async def lab_notes(request: Request) -> JSONResponse:
     if not isinstance(title, str) or not title.strip() or not isinstance(content, str):
         return JSONResponse({"error": "need string title and content"}, status_code=400)
     title = normalize_title(title)
-    _notes[title] = content
+    with _notes_lock:
+        _notes[title] = content
     return JSONResponse({"saved": title})
 
 
