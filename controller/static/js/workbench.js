@@ -28,7 +28,7 @@
     const box = $('toasts'), t = document.createElement('div');
     t.className = 'toast ' + kind; t.setAttribute('role', kind === 'error' ? 'alert' : 'status');
     const m = document.createElement('div'); m.className = 'toast-msg'; m.textContent = message;
-    const x = document.createElement('button'); x.type = 'button'; x.className = 'toast-x'; x.setAttribute('aria-label', 'Dismiss'); x.textContent = '×';
+    const x = document.createElement('button'); x.type = 'button'; x.className = 'toast-x'; x.setAttribute('aria-label', 'Dismiss'); x.append(window.icon('close'));
     const close = () => t.remove(); x.addEventListener('click', close);
     t.append(m, x); box.append(t);
     while (box.children.length > 4) box.firstChild.remove();
@@ -74,8 +74,8 @@
     const b = $('resultBanner');
     b.hidden = !kind; b.className = 'result-banner ' + (kind || ''); b.replaceChildren();
     if (!kind) return;
-    const icon = document.createElement('div'); icon.className = 'result-icon'; icon.setAttribute('aria-hidden', 'true');
-    icon.textContent = { leaked: '!', clean: '✓', error: '✕', running: '…', neutral: 'i' }[kind] || 'i';
+    const icon = window.icon({ leaked: 'error', clean: 'checkmark', error: 'warning', running: 'progress', neutral: 'info' }[kind] || 'info', 20);
+    icon.classList.add('result-icon');
     const body = document.createElement('div');
     const t = document.createElement('div'); t.className = 'result-title'; t.textContent = title;
     body.append(t);

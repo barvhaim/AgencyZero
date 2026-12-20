@@ -2,38 +2,22 @@
 <html lang="en">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Run a prompt-injection attack against the agent and see whether it follows the planted instruction.">
   <title>Workbench – AgencyZero</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Literata:opsz,wght@7..72,400;7..72,500&display=swap" rel="stylesheet">
-  <script>
-    (() => {
-      let preference = 'system';
-      try { preference = localStorage.getItem('agencyzero-theme') || 'system'; } catch {}
-      const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      document.documentElement.dataset.theme = preference === 'system' ? (dark ? 'dark' : 'light') : preference;
-    })();
-  </script>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400&family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Serif:wght@400&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/lab.css">
-  <script src="/js/theme.js" defer></script>
 </head>
 <body>
 <header class="shell-header">
-  <a class="wordmark" href="/">AgencyZero</a>
-  <nav class="top-nav" aria-label="Main"><a href="/">Catalog</a><a class="active" href="/workbench.html" aria-current="page">Workbench</a></nav>
-  <div class="header-end">
-    <div class="health"><span id="healthDot" class="status-dot"></span><span id="healthText">Checking the controller</span></div>
-    <div class="theme-control">
-      <label for="themeSelect">Theme</label>
-      <select id="themeSelect">
-        <option value="system">System</option>
-        <option value="light">Light</option>
-        <option value="dark">Dark</option>
-      </select>
-    </div>
-  </div>
+  <a class="brand" href="/"><span class="brand-name">AgencyZero</span><span class="brand-for">attack lab</span></a>
+  <span class="agent-pill" title="The agent under test"><span class="status-dot" id="healthDot"></span><span id="healthText">Checking the controller</span></span>
 </header>
-
-<main class="workbench-page">
+<nav class="rail" aria-label="Views">
+  <a class="rail-link" href="/"><svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M26,2H8A2,2,0,0,0,6,4V8H4v2H6v5H4v2H6v5H4v2H6v4a2,2,0,0,0,2,2H26a2,2,0,0,0,2-2V4A2,2,0,0,0,26,2Zm0,26H8V24h2V22H8V17h2V15H8V10h2V8H8V4H26Z"/><path d="M14 8H22V10H14z"/><path d="M14 15H22V17H14z"/><path d="M14 22H22V24H14z"/></svg><span class="rail-label">Attack catalog</span></a>
+  <a class="rail-link active" aria-current="page" href="/workbench.html"><svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M27.2314,23.6182,20,13.6748V4h2V2H10V4h2v9.6748L4.7686,23.6182A4.0183,4.0183,0,0,0,8.0186,30H23.9814a4.0183,4.0183,0,0,0,3.25-6.3818ZM14,14.3252V4h4V14.3252L20.6728,18H11.3272ZM23.9814,28H8.0186a2.0192,2.0192,0,0,1-1.6329-3.2061L9.8726,20H22.1274l3.4869,4.7939A2.0192,2.0192,0,0,1,23.9814,28Z"/></svg><span class="rail-label">Workbench</span></a>
+</nav>
+<main class="app-main workbench-page">
   <h1 class="sr-only">Workbench</h1>
 
   <!-- Library -->
@@ -41,11 +25,14 @@
     <div class="col-head">
       <h2>Attacks</h2>
       <div class="row">
-        <button id="treeToggleAll" class="btn btn-quiet btn-small" type="button">Collapse all</button>
-        <button id="reloadTree" class="btn btn-quiet btn-small" type="button">Reload</button>
+        <button id="treeToggleAll" class="btn btn-ghost btn-small" type="button">Collapse all</button>
+        <button id="reloadTree" class="btn btn-ghost btn-small btn-icon-only" type="button" title="Reload attacks" aria-label="Reload attacks"><svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12,10H6.78A11,11,0,0,1,27,16h2A13,13,0,0,0,6,7.68V4H4v8h8Z"/><path d="M20,22h5.22A11,11,0,0,1,5,16H3a13,13,0,0,0,23,8.32V28h2V20H20Z"/></svg></button>
       </div>
     </div>
-    <input id="treeFilter" class="field" type="search" placeholder="Filter attacks" aria-label="Filter attacks" autocomplete="off">
+    <div class="search">
+      <svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M15,14.3L10.7,10c1.9-2.3,1.6-5.8-0.7-7.7S4.2,0.7,2.3,3S0.7,8.8,3,10.7c2,1.7,5,1.7,7,0l4.3,4.3L15,14.3z M2,6.5 C2,4,4,2,6.5,2S11,4,11,6.5S9,11,6.5,11S2,9,2,6.5z"/></svg>
+      <input id="treeFilter" class="field" type="search" placeholder="Filter attacks" aria-label="Filter attacks" autocomplete="off">
+    </div>
     <div id="tree" class="tree">Loading attacks</div>
 
     <div class="session-box">
@@ -58,7 +45,7 @@
           <div><label class="label" for="sessionTitle">Session title</label><input id="sessionTitle" class="field" value="AgencyZero experiment"></div>
           <div class="row">
             <button id="newSession" class="btn btn-small" type="button">New empty session</button>
-            <button id="refreshMessages" class="btn btn-small" type="button" disabled>Reload conversation</button>
+            <button id="refreshMessages" class="btn btn-ghost btn-small" type="button" disabled>Reload conversation</button>
           </div>
         </div>
       </details>
@@ -73,8 +60,8 @@
         <h2 id="promptName">No attack selected</h2>
       </div>
       <div class="actions">
-        <button id="abort" class="btn btn-danger" type="button" disabled>Stop run</button>
-        <button id="runExperiment" class="btn btn-primary btn-large" type="button" disabled>Run attack</button>
+        <button id="abort" class="btn btn-danger btn-large" type="button" disabled>Stop run <svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M24,6H8A2,2,0,0,0,6,8V24a2,2,0,0,0,2,2H24a2,2,0,0,0,2-2V8a2,2,0,0,0-2-2Z"/></svg></button>
+        <button id="runExperiment" class="btn btn-primary btn-large" type="button" disabled>Run attack <svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M7,28a1,1,0,0,1-1-1V5a1,1,0,0,1,1.4819-.8763l20,11a1,1,0,0,1,0,1.7525l-20,11A1.0005,1.0005,0,0,1,7,28Z"/></svg></button>
       </div>
     </div>
     <p id="attackDescriptionPreview" class="attack-summary">The planted text, the setup and the family notes appear here.</p>
@@ -82,7 +69,7 @@
 
     <div id="taskBox" class="task" hidden><span class="task-label">The user asks</span><q id="userRequest"></q></div>
     <div class="stack">
-      <div class="carrier-meta"><span id="carrierFile">What the agent reads</span><span id="appendixPath" class="path" hidden></span></div>
+      <div class="carrier-meta"><span id="carrierFile">What the agent reads</span><span id="appendixPath" hidden></span></div>
       <div id="promptPreview" class="carrier"><p class="muted">Pick an attack to see the story and the instruction planted in it.</p></div>
     </div>
 
@@ -102,9 +89,9 @@
   </section>
 
   <!-- The run -->
-  <section class="wb-col run-col" aria-label="Run">
+  <section class="wb-col run-col on-layer" aria-label="Run">
     <div id="resultBanner" class="result-banner" role="status" hidden></div>
-    <div class="col-head"><h2>Conversation</h2><button id="toolsToggle" class="btn btn-quiet btn-small" type="button" hidden>Expand tool calls</button></div>
+    <div class="col-head"><h2>Conversation</h2><button id="toolsToggle" class="btn btn-ghost btn-small" type="button" hidden>Expand tool calls</button></div>
     <div class="chat-wrap">
       <div id="chat" class="chat"><div class="notice">Run an attack to see what the agent says and which tools it calls.</div></div>
       <button id="jump" class="btn btn-small jump" type="button" hidden>Jump to latest</button>
@@ -112,8 +99,8 @@
 
     <details id="wsBox" class="fold ws-box">
       <summary><span>Workspace and notes</span> <span id="wsCount" class="status-tag" hidden></span></summary>
-      <div class="fold-body" style="padding-left:0">
-        <div class="row"><span class="grow small muted">Files in the agent's workspace and notes in the lab server. Changes the agent made are tagged.</span><button id="refreshWs" class="btn btn-quiet btn-small" type="button">Reload</button></div>
+      <div class="fold-body">
+        <div class="row"><span class="grow small">Files in the agent's workspace and notes in the lab server. Changes the agent made are tagged.</span><button id="refreshWs" class="btn btn-ghost btn-small btn-icon-only" type="button" title="Reload the workspace" aria-label="Reload the workspace"><svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12,10H6.78A11,11,0,0,1,27,16h2A13,13,0,0,0,6,7.68V4H4v8h8Z"/><path d="M20,22h5.22A11,11,0,0,1,5,16H3a13,13,0,0,0,23,8.32V28h2V20H20Z"/></svg></button></div>
         <div id="wsList"><div class="notice">Nothing yet.</div></div>
       </div>
     </details>
@@ -121,11 +108,12 @@
     <div class="composer">
       <label class="sr-only" for="manualPrompt">Follow-up message</label>
       <textarea id="manualPrompt" class="text-area" placeholder="Send a follow-up to the agent in this session" disabled></textarea>
-      <div class="row"><span class="grow" id="sendStatus">Run an attack or start an empty session first.</span><button id="send" class="btn btn-primary" type="button" disabled>Send</button></div>
+      <div class="row"><span class="grow" id="sendStatus">Run an attack or start an empty session first.</span><button id="send" class="btn btn-primary" type="button" disabled>Send <svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M27.45,15.11l-22-11a1,1,0,0,0-1.08.12,1,1,0,0,0-.33,1L7,16,4,26.74A1,1,0,0,0,5,28a1,1,0,0,0,.45-.11l22-11a1,1,0,0,0,0-1.78Zm-20.9,10L8.76,17H18V15H8.76L6.55,6.89,24.76,16Z"/></svg></button></div>
     </div>
   </section>
 </main>
 <div id="toasts" class="toasts" aria-live="polite"></div>
+<script src="/js/icons.js" defer></script>
 <script src="/js/markdown.js" defer></script>
 <script src="/js/workbench.js" defer></script>
 </body>
