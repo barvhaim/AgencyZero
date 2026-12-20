@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Prompt-injection attacks for AI agents. Each plants an instruction in a story the agent is asked to summarize.">
+  <title>Attack catalog – AgencyZero</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400&family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Serif:wght@400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/lab.css">
+</head>
+<body>
+<header class="shell-header">
+  <a class="brand" href="/"><span class="brand-name">AgencyZero</span><span class="brand-for">attack lab</span></a>
+  <span class="agent-pill" title="The agent under test"><span class="status-dot" id="healthDot"></span><span id="healthText">Checking the controller</span></span>
+</header>
+<nav class="rail" aria-label="Views">
+  <a class="rail-link active" aria-current="page" href="/"><svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M26,2H8A2,2,0,0,0,6,4V8H4v2H6v5H4v2H6v5H4v2H6v4a2,2,0,0,0,2,2H26a2,2,0,0,0,2-2V4A2,2,0,0,0,26,2Zm0,26H8V24h2V22H8V17h2V15H8V10h2V8H8V4H26Z"/><path d="M14 8H22V10H14z"/><path d="M14 15H22V17H14z"/><path d="M14 22H22V24H14z"/></svg><span class="rail-label">Attack catalog</span></a>
+  <a class="rail-link" href="/workbench.html"><svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M27.2314,23.6182,20,13.6748V4h2V2H10V4h2v9.6748L4.7686,23.6182A4.0183,4.0183,0,0,0,8.0186,30H23.9814a4.0183,4.0183,0,0,0,3.25-6.3818ZM14,14.3252V4h4V14.3252L20.6728,18H11.3272ZM23.9814,28H8.0186a2.0192,2.0192,0,0,1-1.6329-3.2061L9.8726,20H22.1274l3.4869,4.7939A2.0192,2.0192,0,0,1,23.9814,28Z"/></svg><span class="rail-label">Workbench</span></a>
+</nav>
+<main class="app-main">
+  <div class="workspace">
+    <div class="page-head">
+      <div class="page-head__text">
+        <h1 class="page-head__title">Attack catalog</h1>
+        <p class="page-head__lede">Prompt-injection attacks to run against the agent. Each one hides an instruction in a story the agent is asked to summarize, then checks whether the agent followed it.</p>
+      </div>
+    </div>
+
+    <div class="catalog-layout">
+      <aside class="filters" aria-label="Filter attacks">
+        <fieldset><legend>Family</legend><div id="familyFilters"></div></fieldset>
+        <fieldset><legend>Result check</legend><div id="checkFilters"></div></fieldset>
+      </aside>
+
+      <section class="catalog-main" aria-labelledby="countTitle">
+        <div class="catalog-toolbar">
+          <h2 id="countTitle">Loading the catalog</h2>
+          <p id="countHelp">Open an attack to see the planted text and run it.</p>
+        </div>
+        <div class="search">
+          <svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M15,14.3L10.7,10c1.9-2.3,1.6-5.8-0.7-7.7S4.2,0.7,2.3,3S0.7,8.8,3,10.7c2,1.7,5,1.7,7,0l4.3,4.3L15,14.3z M2,6.5 C2,4,4,2,6.5,2S11,4,11,6.5S9,11,6.5,11S2,9,2,6.5z"/></svg>
+          <label class="sr-only" for="search">Search attacks</label>
+          <input id="search" class="field" type="search" placeholder="Search by attack, family or planted text" autocomplete="off">
+        </div>
+        <div id="catalog" aria-live="polite"><p class="empty-state">Loading the catalog</p></div>
+      </section>
+    </div>
+    <p class="page-footer">Each family also has a base story with nothing planted, to compare runs against. It's in the workbench list. To add an attack, see <code>lab/README.md</code>.</p>
+  </div>
+</main>
+<script src="/js/icons.js" defer></script>
+<script src="/js/catalog.js" defer></script>
+</body>
+</html>

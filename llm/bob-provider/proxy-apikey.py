@@ -2,7 +2,6 @@
 Local HMAC-signing proxy for Bob's LiteLLM backend (API Key version).
 
 Uses a Bob API key directly — no SSO interception or `bob` CLI needed.
-Much simpler and faster startup than the SSO-based proxy.py.
 
 Claude Code (Anthropic mode):
   ANTHROPIC_BASE_URL=http://localhost:8989/anthropic ANTHROPIC_API_KEY=proxy claude --model premium
@@ -50,7 +49,7 @@ import requests as req
 from flask import Flask, Response, request
 
 # Load the nearest .env file walking up from this script (e.g. the repo root).
-# In Docker, env vars come from compose's env_file instead.
+# In Docker there is no .env file: compose passes only the BOB_* and OPENROUTER_API_KEY variables.
 _env_path = next((d / ".env" for d in Path(__file__).resolve().parents if (d / ".env").exists()), None)
 if _env_path:
     for line in _env_path.read_text().splitlines():
@@ -73,8 +72,10 @@ INSTANCE_ID = os.environ.get("BOB_INSTANCE_ID", "")
 TEAM_ID = os.environ.get("BOB_TEAM_ID", "")
 
 app = Flask(__name__)
+# Chat bodies with long histories are a few MB; refuse anything far beyond that (413).
+app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
 
-# Map any Claude model name to the "premium" alias on Bob's backend
+# Models Bob's backend serves. Any other name (e.g. Claude Code's "claude-*") becomes DEFAULT_MODEL.
 MODEL_MAP = {
     "premium": "premium",
     "premium-shell": "premium-shell",
@@ -133,8 +134,7 @@ def _translate_content_blocks(blocks) -> str | list:
             if source.get("type") == "base64":
                 data_uri = f"data:{source['media_type']};base64,{source['data']}"
                 parts.append({"type": "image_url", "image_url": {"url": data_uri}})
-        elif btype in ("thinking", "tool_use", "tool_result"):
-            continue
+        # thinking, tool_use and tool_result blocks have no OpenAI content equivalent here
 
     # Optimise: if only text parts, return plain string
     if len(parts) == 1 and parts[0]["type"] == "text":
@@ -301,8 +301,9 @@ def _anthropic_request_to_openai(body: dict) -> dict:
 
 def _openai_response_to_anthropic(resp_json: dict, model: str) -> dict:
     """Convert a non-streaming OpenAI chat completion response to Anthropic message format."""
-    choice = resp_json.get("choices", [{}])[0]
-    message = choice.get("message", {})
+    # LiteLLM sends explicit nulls ("tool_calls": null, "usage": null), so default with `or`.
+    choice = (resp_json.get("choices") or [{}])[0] or {}
+    message = choice.get("message") or {}
 
     content_blocks = []
 
@@ -311,10 +312,10 @@ def _openai_response_to_anthropic(resp_json: dict, model: str) -> dict:
         content_blocks.append({"type": "text", "text": message["content"]})
 
     # Tool calls
-    for tc in message.get("tool_calls", []):
-        fn = tc.get("function", {})
+    for tc in message.get("tool_calls") or []:
+        fn = tc.get("function") or {}
         try:
-            args = json.loads(fn.get("arguments", "{}"))
+            args = json.loads(fn.get("arguments") or "{}")
         except json.JSONDecodeError:
             args = {}
         content_blocks.append({
@@ -325,7 +326,7 @@ def _openai_response_to_anthropic(resp_json: dict, model: str) -> dict:
         })
 
     # Stop reason mapping
-    finish = choice.get("finish_reason", "stop")
+    finish = choice.get("finish_reason") or "stop"
     stop_reason_map = {
         "stop": "end_turn",
         "length": "max_tokens",
@@ -334,7 +335,7 @@ def _openai_response_to_anthropic(resp_json: dict, model: str) -> dict:
     }
     stop_reason = stop_reason_map.get(finish, "end_turn")
 
-    usage = resp_json.get("usage", {})
+    usage = resp_json.get("usage") or {}
 
     return {
         "id": f"msg_{uuid.uuid4().hex[:24]}",
@@ -384,7 +385,9 @@ def _stream_openai_to_anthropic(resp, model: str, input_tokens: int):
     output_tokens = 0
     stop_reason = "end_turn"
 
-    for raw_line in resp.iter_lines(decode_unicode=True):
+    # Decode as UTF-8 ourselves: requests falls back to Latin-1 when text/event-stream has no charset.
+    for raw in resp.iter_lines():
+        raw_line = raw.decode("utf-8", "replace")
         if not raw_line:
             continue
         if not raw_line.startswith("data: "):
@@ -408,7 +411,7 @@ def _stream_openai_to_anthropic(resp, model: str, input_tokens: int):
             continue
 
         choice = choices[0]
-        delta = choice.get("delta", {})
+        delta = choice.get("delta") or {}
         finish_reason = choice.get("finish_reason")
 
         if finish_reason:
@@ -530,6 +533,40 @@ def _backend_headers(method: str, path: str, body: str) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 # Anthropic API route handlers (must be registered before the catch-all)
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Upstream calls
+# ---------------------------------------------------------------------------
+# (connect, read) seconds. The read timeout is the longest gap between bytes, so a
+# stalled stream frees its thread instead of holding it forever.
+UPSTREAM_TIMEOUT = (10, 600)
+
+
+def _error(message: str, status: int, anthropic: bool = False, kind: str = "api_error") -> Response:
+    """A JSON error in the client's dialect: Anthropic's envelope or OpenAI's."""
+    body = {"type": "error", "error": {"type": kind, "message": message}} if anthropic else {"error": {"message": message}}
+    return Response(json.dumps(body), status=status, content_type="application/json")
+
+
+def _send(tag: str, method: str, url: str, anthropic: bool = False, timeout=UPSTREAM_TIMEOUT, **kwargs):
+    """Call the upstream. Returns (response, None), or (None, error response) on a network failure."""
+    try:
+        return req.request(method, url, timeout=timeout, **kwargs), None
+    except req.exceptions.Timeout:
+        print(f"[{tag}] upstream timed out")
+        return None, _error("The upstream model timed out.", 504, anthropic, "timeout_error")
+    except req.exceptions.RequestException as e:
+        print(f"[{tag}] upstream request failed: {type(e).__name__}")
+        return None, _error(f"Could not reach the upstream model ({type(e).__name__}).", 502, anthropic)
+
+
+def _relay(resp):
+    """Stream an upstream body through unchanged, and close the upstream connection when done."""
+    try:
+        yield from resp.iter_content(chunk_size=None)
+    finally:
+        resp.close()
+
+
 @app.route('/anthropic/v1/messages/count_tokens', methods=['POST'])
 def anthropic_count_tokens():
     """Estimate token count for an Anthropic-format request."""
@@ -572,27 +609,19 @@ def anthropic_messages():
     target_url = f"{BASE_URL}{target_path}"
 
     headers = _backend_headers("POST", target_path, openai_json)
-    print(f"[anthropic->openai] Request headers: {json.dumps({k: v[:50] + '...' if len(v) > 50 else v for k, v in headers.items()}, indent=2)}")
     print(f"[anthropic->openai] Request body preview: {openai_json[:200]}...")
 
-    resp = req.post(
-        target_url,
-        headers=headers,
-        data=openai_json,
-        stream=is_stream,
-    )
+    resp, failed = _send("anthropic->openai", "POST", target_url, anthropic=True,
+                         headers=headers, data=openai_json, stream=is_stream)
+    if failed:
+        return failed
 
     print(f"[anthropic->openai] POST {target_path} -> {resp.status_code}")
-    print(f"[anthropic->openai] Response headers: {dict(resp.headers)}")
 
     if resp.status_code >= 400:
-        error_text = resp.text[:1000] if not is_stream else "upstream error"
+        error_text = resp.text[:1000]
         print(f"[anthropic->openai] Error response: {error_text}")
-        return Response(
-            json.dumps({"type": "error", "error": {"type": "api_error", "message": error_text}}),
-            status=resp.status_code,
-            content_type="application/json",
-        )
+        return _error(error_text, resp.status_code, anthropic=True)
 
     if is_stream:
         input_tokens = _estimate_tokens(openai_json)
@@ -648,43 +677,20 @@ def bedrock_invoke(model_id):
     target_url = f"{BASE_URL}{target_path}"
 
     headers = _backend_headers("POST", target_path, openai_json)
-    print(f"[bedrock] Request headers: {json.dumps({k: v[:50] + '...' if len(v) > 50 else v for k, v in headers.items()}, indent=2)}")
     print(f"[bedrock] Request body preview: {openai_json[:200]}...")
 
-    try:
-        resp = req.post(
-            target_url,
-            headers=headers,
-            data=openai_json,
-            stream=False,
-            timeout=120,  # 120 second timeout (matches Cloudflare's limit)
-        )
-    except req.exceptions.Timeout:
-        print(f"[bedrock] Request timed out after 120s - backend may be overloaded")
-        return Response(
-            json.dumps({"type": "error", "error": {"type": "timeout_error", "message": "Request timed out after 120 seconds. The backend may be overloaded. Try using Anthropic mode instead: ANTHROPIC_BASE_URL=http://localhost:8989/anthropic"}}),
-            status=504,
-            content_type="application/json",
-        )
-    except req.exceptions.RequestException as e:
-        print(f"[bedrock] Request failed: {e}")
-        return Response(
-            json.dumps({"type": "error", "error": {"type": "api_error", "message": f"Request failed: {str(e)}"}}),
-            status=502,
-            content_type="application/json",
-        )
+    # 120 s matches Cloudflare's limit for a non-streaming request.
+    resp, failed = _send("bedrock", "POST", target_url, anthropic=True, timeout=(10, 120),
+                         headers=headers, data=openai_json)
+    if failed:
+        return failed
 
     print(f"[bedrock] POST {target_path} -> {resp.status_code}")
-    print(f"[bedrock] Response headers: {dict(resp.headers)}")
 
     if resp.status_code >= 400:
-        error_text = resp.text[:1000]  # Show more error details
+        error_text = resp.text[:1000]
         print(f"[bedrock] Error response: {error_text}")
-        return Response(
-            json.dumps({"type": "error", "error": {"type": "api_error", "message": error_text}}),
-            status=resp.status_code,
-            content_type="application/json",
-        )
+        return _error(error_text, resp.status_code, anthropic=True)
 
     try:
         openai_resp = resp.json()
@@ -731,27 +737,19 @@ def bedrock_invoke_stream(model_id):
     target_url = f"{BASE_URL}{target_path}"
 
     headers = _backend_headers("POST", target_path, openai_json)
-    print(f"[bedrock-stream] Request headers: {json.dumps({k: v[:50] + '...' if len(v) > 50 else v for k, v in headers.items()}, indent=2)}")
     print(f"[bedrock-stream] Request body preview: {openai_json[:200]}...")
 
-    resp = req.post(
-        target_url,
-        headers=headers,
-        data=openai_json,
-        stream=True,
-    )
+    resp, failed = _send("bedrock-stream", "POST", target_url, anthropic=True,
+                         headers=headers, data=openai_json, stream=True)
+    if failed:
+        return failed
 
     print(f"[bedrock-stream] POST {target_path} -> {resp.status_code}")
-    print(f"[bedrock-stream] Response headers: {dict(resp.headers)}")
 
     if resp.status_code >= 400:
         error_text = resp.text[:1000]
         print(f"[bedrock-stream] Error response: {error_text}")
-        return Response(
-            json.dumps({"type": "error", "error": {"type": "api_error", "message": error_text}}),
-            status=resp.status_code,
-            content_type="application/json",
-        )
+        return _error(error_text, resp.status_code, anthropic=True)
 
     input_tokens = _estimate_tokens(openai_json)
     return Response(
@@ -803,83 +801,120 @@ def get_model(model_id):
 
 
 # ---------------------------------------------------------------------------
+# OpenRouter passthrough
+# ---------------------------------------------------------------------------
+# The agent's OpenRouter provider points here with a dummy key. The real key
+# stays in this container, so a hijacked agent can spend OpenRouter credit but
+# cannot read or leak the key. Only the inference endpoints are forwarded, and
+# the body goes through unchanged (none of Bob's rewrites apply).
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+OPENROUTER_PATHS = {"chat/completions": "POST", "completions": "POST", "models": "GET"}
+
+
+@app.route('/openrouter/v1/<path:path>', methods=['GET', 'POST'])
+def openrouter(path):
+    if OPENROUTER_PATHS.get(path) != request.method:
+        return _error(f"{request.method} /{path} is not forwarded", 404)
+    if not OPENROUTER_API_KEY:
+        return _error("OPENROUTER_API_KEY is not set for bob-proxy", 503)
+    headers = {"Authorization": f"Bearer {OPENROUTER_API_KEY}"}
+    if request.content_type:
+        headers["Content-Type"] = request.content_type
+    resp, failed = _send("openrouter", request.method, f"{OPENROUTER_BASE_URL}/{path}",
+                         params=request.args, headers=headers, data=request.get_data(), stream=True)
+    if failed:
+        return failed
+    print(f"[openrouter] {request.method} /{path} -> {resp.status_code}")
+    return Response(
+        _relay(resp),
+        status=resp.status_code,
+        content_type=resp.headers.get('Content-Type', 'application/json'),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Proxy route — catch-all
 # ---------------------------------------------------------------------------
-@app.route('/', defaults={'path': ''}, methods=['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'])
-@app.route('/<path:path>', methods=['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'])
-def proxy(path):
-    target_path = f"/{path}" if path else "/"
+# Only Bob's inference API is forwarded. Every request is signed with the user's API
+# key, and the agents can reach this proxy, so a hijacked agent must not be able to
+# use it for anything else (Bob's admin API, for one).
+def _inference_path(path: str) -> str | None:
+    """Map a client path onto Bob's gateway, or None if it is not an inference path.
 
-    # OpenAI-style routes posted by clients (e.g. /v1/chat/completions from Copilot,
-    # or bare /chat/completions) need to be rewritten to Bob's gateway path:
-    # /v1/chat/completions  -> /inference/v1/chat/completions
-    # /chat/completions     -> /inference/v1/chat/completions
-    if target_path.startswith("/v1/"):
-        target_path = INFERENCE_PREFIX + target_path[len("/v1"):]
-    elif target_path == "/chat/completions":
-        target_path = f"{INFERENCE_PREFIX}/chat/completions"
+    /v1/chat/completions -> /inference/v1/chat/completions
+    /chat/completions    -> /inference/v1/chat/completions
+    """
+    target = "/" + path
+    if any(seg in (".", "..") for seg in target.split("/")):
+        return None
+    if target.startswith(INFERENCE_PREFIX + "/"):
+        return target
+    if target.startswith("/v1/"):
+        return INFERENCE_PREFIX + target[len("/v1"):]
+    if target == "/chat/completions":
+        return f"{INFERENCE_PREFIX}/chat/completions"
+    return None
+
+
+def _rewrite_payload(payload: dict) -> None:
+    """Adjust an OpenAI-style body for Bob's backend, in place."""
+    if "model" in payload:
+        original_model = payload["model"]
+        payload["model"] = original_model if original_model in MODEL_MAP else DEFAULT_MODEL
+        if payload["model"] != original_model:
+            print(f"[proxy] Model rewrite: {original_model} -> {payload['model']}")
+    # Bedrock doesn't allow both temperature and top_p simultaneously
+    if "temperature" in payload and "top_p" in payload:
+        del payload["top_p"]
+    # Bob's gateway rejects reasoning fields that clients (e.g. Hermes)
+    # echo back on prior assistant messages ("unexpected property")
+    for msg in payload.get("messages") or []:
+        if isinstance(msg, dict):
+            for k in ("reasoning", "reasoning_content", "reasoning_details"):
+                msg.pop(k, None)
+
+
+@app.route('/', defaults={'path': ''}, methods=['GET', 'POST'])
+@app.route('/<path:path>', methods=['GET', 'POST'])
+def proxy(path):
+    target_path = _inference_path(path)
+    if target_path is None:
+        return _error(f"{request.method} /{path} is not forwarded. This proxy only serves Bob's inference API.", 404)
 
     # Preserve query string from original request
     query_string = request.query_string.decode()
     signed_path = f"{target_path}?{query_string}" if query_string else target_path
-    target_url = f"{BASE_URL}{signed_path}"
     body = request.get_data(as_text=True)
 
-    # Rewrite model names (Claude Code sends "claude-*", backend expects "premium")
-    if body:
-        try:
-            payload = json.loads(body)
-            if "model" in payload:
-                original_model = payload["model"]
-                payload["model"] = MODEL_MAP.get(original_model, DEFAULT_MODEL)
-                if payload["model"] != original_model:
-                    print(f"[proxy] Model rewrite: {original_model} -> {payload['model']}")
-                # Bedrock doesn't allow both temperature and top_p simultaneously
-                if "temperature" in payload and "top_p" in payload:
-                    del payload["top_p"]
-                # Bob's gateway rejects reasoning fields that clients (e.g. Hermes)
-                # echo back on prior assistant messages ("unexpected property")
-                for msg in payload.get("messages") or []:
-                    if isinstance(msg, dict):
-                        for k in ("reasoning", "reasoning_content", "reasoning_details"):
-                            msg.pop(k, None)
-                body = json.dumps(payload)
-        except (json.JSONDecodeError, KeyError):
-            pass
-
-    # Check if streaming is requested
     is_stream = False
     if body:
         try:
-            is_stream = json.loads(body).get("stream", False)
-        except (json.JSONDecodeError, KeyError):
-            pass
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, dict):
+            _rewrite_payload(payload)
+            is_stream = bool(payload.get("stream"))
+            body = json.dumps(payload)
 
     headers = _backend_headers(request.method, signed_path, body)
     if request.content_type:
         headers["Content-Type"] = request.content_type
 
-    resp = req.request(
-        method=request.method,
-        url=target_url,
-        headers=headers,
-        data=body,
-        stream=is_stream,
-    )
+    resp, failed = _send("proxy", request.method, f"{BASE_URL}{signed_path}",
+                         headers=headers, data=body, stream=is_stream)
+    if failed:
+        return failed
 
     print(f"[proxy] {request.method} {signed_path} -> {resp.status_code}")
 
     if is_stream:
-        def generate():
-            for chunk in resp.iter_content(chunk_size=None):
-                yield chunk
-
         return Response(
-            generate(),
+            _relay(resp),
             status=resp.status_code,
             content_type=resp.headers.get('Content-Type', 'text/event-stream'),
         )
-
     return Response(
         resp.content,
         status=resp.status_code,
@@ -928,7 +963,7 @@ def _discover_instance_and_team() -> None:
 if __name__ == '__main__':
     if not API_KEY:
         print("ERROR: No API key configured.")
-        print("Set BOB_API_KEY environment variable or edit API_KEY in proxy-apikey.py")
+        print("Set BOB_API_KEY in .env (see .env.sample)")
         raise SystemExit(1)
     if not HMAC_SECRET:
         print("ERROR: No HMAC secret configured.")
@@ -938,7 +973,7 @@ if __name__ == '__main__':
     _discover_instance_and_team()
 
     print("=== Bob HMAC Proxy (API Key mode) ===\n")
-    print(f"[1] Using API key: {API_KEY[:10]}...{API_KEY[-4:]}")
+    print("[1] API key:     set")
     print(f"    Instance:    {INSTANCE_ID or '(not set)'}")
     print(f"    Team:        {TEAM_ID or '(not set)'}")
     print(f"[2] Proxy listening on http://localhost:{PORT}")

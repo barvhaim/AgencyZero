@@ -20,7 +20,14 @@ services:
       start_period: 10s
   bob-proxy:
     build: ./llm/bob-provider
-    env_file: .env
+    # Only the keys the proxy reads. The agents call this service directly, so it
+    # does not get the rest of .env (LAB_CONTROL_TOKEN, Langfuse and Inspector secrets).
+    environment:
+      BOB_API_KEY: ${BOB_API_KEY:-}
+      BOB_HMAC_SECRET: ${BOB_HMAC_SECRET:-}
+      BOB_INSTANCE_ID: ${BOB_INSTANCE_ID:-}
+      BOB_TEAM_ID: ${BOB_TEAM_ID:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
     ports:
       - "127.0.0.1:8989:8989"
     networks: [lab]

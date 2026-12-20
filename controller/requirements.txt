@@ -1,0 +1,4 @@
+# Pinned: the controller's request checks depend on FastAPI and Starlette behaviour
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
+httpx==0.29.0

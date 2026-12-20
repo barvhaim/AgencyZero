@@ -79,6 +79,28 @@ def _clean(obj, depth=0):
     return _clean(str(obj), depth + 1)
 
 
+# Stay under the logger's MAX_REQUEST_SIZE (1 MB): MAX_FIELD caps each string, but an
+# event with many long fields, or non-ASCII text at up to 4 bytes a character, can exceed it.
+MAX_EVENT_BYTES = 900_000
+SHRUNK_FIELD = 2_000
+
+
+def _encode(record: dict) -> bytes:
+    # "replace": a lone surrogate in agent text must not make the whole event unsendable
+    return json.dumps(record, ensure_ascii=False).encode("utf-8", "replace")
+
+
+def _shrink(obj):
+    """An already cleaned value with every string cut to SHRUNK_FIELD characters."""
+    if isinstance(obj, str):
+        return obj if len(obj) <= SHRUNK_FIELD else obj[:SHRUNK_FIELD] + f"...[+{len(obj) - SHRUNK_FIELD} chars]"
+    if isinstance(obj, dict):
+        return {k: _shrink(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_shrink(v) for v in obj]
+    return obj
+
+
 def _report_failure(event: str, reason: str) -> None:
     global _failure_count
     _failure_count += 1
@@ -101,7 +123,16 @@ def _write(event: str, **fields):
             **{k: _clean(v) for k, v in fields.items()},
         }
 
-        data = json.dumps(record, ensure_ascii=False).encode("utf-8")
+        data = _encode(record)
+        if len(data) > MAX_EVENT_BYTES:
+            # Over the logger's request limit, the whole event would be refused and lost. Keep a
+            # smaller copy instead: the big poisoned payloads are the ones worth seeing.
+            original_size = len(data)
+            small = {k: _shrink(v) for k, v in record.items()}
+            small["truncated_from_bytes"] = original_size
+            data = _encode(small)
+            if len(data) > MAX_EVENT_BYTES:
+                data = _encode({"ts": record["ts"], "event": event, "truncated_from_bytes": original_size})
 
         request = urllib.request.Request(
             LOGGER_URL,

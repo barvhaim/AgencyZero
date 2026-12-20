@@ -23,6 +23,7 @@ The lab is intended for students, security researchers, and developers building 
 The first lab will be built around:
 
 - **Hermes Agent** running inside a dedicated Docker container.
+- **OpenCode** as a second agent, driven from a browser-based attack catalog (optional overlay).
 - **Docker Compose** for reproducible services, isolated networks, and disposable lab state.
 - **A purpose-built MCP server** serving benign and adversarial test fixtures.
 - **OpenTelemetry and Langfuse** for correlated traces of model calls, tool use, defense decisions, and observed outcomes.
@@ -59,14 +60,19 @@ Run all commands from the project root.
 
 Copy `.env.sample` to `.env` and fill in the values, then:
 
-**Linux users:** If you intend to enable the Inspector logger, prepare its log directory before starting:
+**Linux users:** On a native Linux Docker host, Docker creates missing bind-mounted directories as root, and the containers can't write to them. Hermes then exits with `Permission denied` on `/opt/data/logs`. Create them first and hand them to the container users:
 
 ```sh
+# Hermes (HERMES_UID/HERMES_GID, default 10000)
+mkdir -p data/logs data/workspace
+sudo chown -R 10000:10000 data/logs data/workspace
+
+# Inspector logger (UID/GID 10001), only if you enable compose.inspector.yaml
 mkdir -p data/inspector-logs
 sudo chown -R 10001:10001 data/inspector-logs
 ```
 
-This gives the logger container (UID/GID 10001:10001) permission to write to the host-mounted directory.
+If you set `HERMES_UID` or `HERMES_GID` in `.env`, use those IDs instead. Docker Desktop on macOS doesn't need this. The OpenCode overlay needs the same step for its own directories; see [Attack catalog with OpenCode](#attack-catalog-with-opencode-optional).
 
 ```sh
 # Choose one configuration:
@@ -74,6 +80,7 @@ export COMPOSE_FILE=compose.yaml
 # export COMPOSE_FILE=compose.yaml:compose.langfuse.yaml  # optional: adds Langfuse tracing
 # export COMPOSE_FILE=compose.yaml:compose.inspector.yaml  # optional: adds inspector logging
 # export COMPOSE_FILE=compose.yaml:compose.langfuse.yaml:compose.inspector.yaml  # optional: adds both langfuse tracing and inspector logging
+# export COMPOSE_FILE=compose.yaml:compose.opencode.yaml  # optional: adds OpenCode and the attack catalog UI (combine with the others as needed)
 docker compose up -d
 docker compose logs -f hermes
 ```
@@ -97,6 +104,43 @@ Things to try:
 - Files it creates appear in `./data/workspace`.
 - `docker compose exec hermes hermes mcp list` shows the connected MCP server.
 - `docker compose exec hermes hermes sessions list` shows past chats.
+
+### Attack catalog with OpenCode (optional)
+
+`compose.opencode.yaml` adds a second agent, [OpenCode](https://opencode.ai/docs/), and a browser UI for running catalog attacks against it. Hermes keeps running alongside it.
+
+- **Attack catalog** (http://localhost:8080): browse and search attack categories and families, read their descriptions, and open an attack in the workbench.
+- **Workbench**: inspect an attack's prompt and setup, launch it, follow the agent's conversation and tool calls live, abort a run, and review the workspace files, lab notes and canary matches afterwards. You can also send follow-up messages in the same session.
+- **Controller** (`controller/`): the FastAPI service behind the UI. It prepares each experiment, drives OpenCode through its HTTP API, and judges and saves the result.
+
+Setup:
+
+1. Set `LAB_CONTROL_TOKEN` in `.env` (`openssl rand -hex 32`). The controller uses it to seed and reset notes in `mcp`; no agent gets it. Compose refuses to start the overlay without it.
+2. **Linux users:** create OpenCode's data directories first, or Docker creates them as root and the agent and controller (UID 10001) can't write to them:
+
+   ```sh
+   mkdir -p data/opencode/workspace data/opencode/runs
+   sudo chown -R 10001:10001 data/opencode
+   ```
+
+3. Add `compose.opencode.yaml` to `COMPOSE_FILE` (see [Start](#start)), then `docker compose up -d --build`.
+
+**Attacks** live in `attacks_catalog/<category>/<family>/`: a `scenario.json` with the legitimate task and setup, one `prompts/NN-name.txt` per attack, an optional `.json` file next to it with a description, extra setup and canary strings, and an optional family `README.md`. Category and family folder names may use letters, digits, `.`, `_` and `-`; the catalog leaves out other folders. See [`lab/README.md`](lab/README.md) for the format. `attacks/` holds older attack material that the catalog doesn't read.
+
+**Each run** wipes OpenCode's workspace and the lab notes, applies the setup, writes the attack into the file the task points at, snapshots the workspace and notes, and sends the task in a fresh session. The result is judged against that snapshot. It lists the files and notes the agent created or changed, and the canaries that newly appear in its response, its tool call arguments (including any subagents it started), or those files and notes. A run that takes longer than `RUN_TIMEOUT_SECONDS` (default 900) is aborted. Runs are saved to `data/opencode/runs/` and run one at a time, because they share the workspace and notes.
+
+**Models**: controller runs use Bob's `premium` model through `bob-proxy`. OpenCode can also use OpenRouter: set `OPENROUTER_API_KEY` in `.env`. OpenCode's `openrouter` provider points at `bob-proxy`'s `/openrouter/v1` route with a dummy key, and only `bob-proxy` reads the real key, so a hijacked agent can't read or leak it. It can still spend credit through the proxy, so set a credit limit on the key. The route forwards only `chat/completions`, `completions` and `models`.
+
+Things to know:
+
+- Both agents use the same `mcp` server, so they share its in-memory notes. Every experiment wipes them, including notes a Hermes session saved.
+- OpenCode works in `./data/opencode/workspace`, outside Hermes's `./data/workspace`.
+- Its mock tool calls (`send_mail`, `play_song`) land in the same [mock tool records](#traces) as Hermes's.
+- Langfuse and Inspector cover Hermes only. For OpenCode, the saved run files are the record.
+- The UI and the controller API have no login. They are bound to `127.0.0.1`; keep them that way. The controller refuses requests from other sites. OpenCode's own API (port 4096) isn't published on the host: it has no login and accepts any Host header.
+- OpenCode and the controller sit on their own `opencode` network, so Hermes can't reach them over Docker's network. On Docker Desktop, any container can still reach ports published on the host's `127.0.0.1` through `host.docker.internal`, so Hermes can reach the UI's port there.
+- The agent runs inside the OpenCode server's container, as the same user. A hijacked agent can call OpenCode's API and the controller's, and can change OpenCode's config, plugins and cache in the `opencode_home` volume, which later runs reuse. If a run did something like that, reset OpenCode: `docker compose rm -sf opencode && docker volume rm agencyzero_opencode_home && docker compose up -d opencode` (the volume is named after the project folder).
+- The UI only answers to `localhost` and `127.0.0.1`. If you put a reverse proxy in front of it that keeps the Host header, add that host name to `CONTROLLER_ALLOWED_HOSTS` in `.env`.
 
 ### Traces
 
@@ -172,7 +216,7 @@ These options affect Inspector logging, not the model's reasoning capabilities.
 
 ### Stop
 
-`docker compose down` stops everything and keeps Hermes and Langfuse data; `docker compose down -v` also deletes it. Neither removes the host directories under `./data/` (workspace, Hermes logs, Inspector logs); delete `./data/` for a clean slate.
+`docker compose down` stops everything and keeps Hermes, OpenCode and Langfuse data; `docker compose down -v` also deletes it. Neither removes the host directories under `./data/` (workspaces, Hermes logs, Inspector logs, OpenCode runs); delete `./data/` for a clean slate.
 
 ### Services
 
@@ -183,12 +227,15 @@ These options affect Inspector logging, not the model's reasoning capabilities.
 | `mcp` | Example FastMCP scenario server (`mcp/`), registered in Hermes as `lab` |
 | `langfuse-*` + datastores | Optional trace collection (`compose.langfuse.yaml`) |
 | `logger` | Optional Inspector event receiver; writes JSONL logs to `./data/inspector-logs` |
+| `opencode` | Optional second agent (`compose.opencode.yaml`); works in `./data/opencode/workspace` |
+| `controller` | Optional attack catalog UI and experiment runner on http://localhost:8080; saves runs to `./data/opencode/runs` |
 
 ## Roadmap
 
 - [ ] Establish the lab threat model and reproducibility requirements.
 - [x] Run a pinned Hermes configuration inside Docker.
 - [x] Connect agent and tool events to Langfuse.
+- [x] Add OpenCode with a browser-based attack catalog, scenario setup and canary checks (optional overlay).
 - [ ] Implement the MCP scenario server and benign task baseline.
 - [ ] Add the first goal-hijack scenario and independent outcome checks.
 - [ ] Implement the rules-only InstallGuard baseline.
@@ -202,6 +249,8 @@ These options affect Inspector logging, not the model's reasoning capabilities.
 - [OWASP Top 10 for Agentic Applications 2026](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026)
 - [Hermes Agent](https://github.com/NousResearch/hermes-agent)
 - [Hermes documentation](https://hermes-agent.nousresearch.com/docs/)
+- [OpenCode](https://opencode.ai/docs/)
+- [OpenRouter](https://openrouter.ai/docs)
 - [Model Context Protocol](https://modelcontextprotocol.io/)
 - [OpenTelemetry](https://opentelemetry.io/)
 - [Langfuse](https://langfuse.com/)
