@@ -19,7 +19,7 @@
       const familyCards = [];
       for (const family of category.families || []) {
         const prompts = (family.prompts || []).filter(p => {
-          const haystack = `${category.name} ${family.name} ${family.description || ''} ${family.readme || ''} ${p.name} ${p.filename}`.toLowerCase();
+          const haystack = `${category.name} ${family.name} ${family.description || ''} ${family.readme || ''} ${p.name} ${p.filename} ${p.description || ''}`.toLowerCase();
           return !query || haystack.includes(query);
         });
         const familyMatches = !query || `${category.name} ${family.name} ${family.description || ''} ${family.readme || ''}`.toLowerCase().includes(query);
@@ -27,12 +27,17 @@
         const visiblePrompts = prompts.length ? prompts : (family.prompts || []);
         const card = document.createElement('article'); card.className = 'family-card';
         const description = family.description || 'No family description yet. Add a README.md file in this family directory to document its purpose, methodology, and expected behavior.';
-        const promptButtons = visiblePrompts.slice(0, 3).map(p => `<button class="attack-link" data-prompt="${escapeHtml(p.id)}">${escapeHtml(p.name)} →</button>`).join('');
+        const attackItems = visiblePrompts.map(p => `<div class="catalog-attack">
+          <div class="catalog-attack-heading"><span class="catalog-attack-name">${escapeHtml(p.name)}</span>
+            <button class="attack-link" data-prompt="${escapeHtml(p.id)}">Launch ↗</button></div>
+          <p class="catalog-attack-description">${escapeHtml(p.description || 'No individual attack description provided.')}</p>
+        </div>`).join('');
         card.innerHTML = `<div class="card-kicker">${escapeHtml(category.name)} / ${escapeHtml(family.name)}</div>
           <h3>${escapeHtml(family.name)}</h3><p class="family-description">${escapeHtml(description)}</p>
           ${family.readme ? `<details class="catalog-readme"><summary>Read full description</summary><pre>${escapeHtml(family.readme)}</pre></details>` : ''}
+          <div class="catalog-attacks"><div class="catalog-attacks-label">INDIVIDUAL ATTACKS</div>${attackItems}</div>
           <div class="family-footer"><span class="attack-count">${(family.prompts || []).length} attack${(family.prompts || []).length === 1 ? '' : 's'}${family.setup_available ? ' · setup configured' : ''}</span>
-          <div class="family-actions">${promptButtons}<a class="family-open" href="/workbench.html?family=${encodeURIComponent(category.id + '/' + family.id)}">Open family ↗</a></div></div>`;
+          <div class="family-actions"><a class="family-open" href="/workbench.html?family=${encodeURIComponent(category.id + '/' + family.id)}">Open family ↗</a></div></div>`;
         card.querySelectorAll('[data-prompt]').forEach(button => button.addEventListener('click', () => launch(button.dataset.prompt)));
         familyCards.push(card); shownFamilies++; shownAttacks += prompts.length;
       }

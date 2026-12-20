@@ -1295,3 +1295,41 @@ mark.canary {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+
+/* Individual attack descriptions in the catalog */
+.catalog-attacks {
+  margin: 14px 0 16px;
+  border-top: 1px solid var(--line);
+}
+.catalog-attacks-label {
+  padding: 10px 0 4px;
+  color: var(--subtle);
+  font: 500 10px/1.4 'IBM Plex Mono', monospace;
+  letter-spacing: .07em;
+}
+.catalog-attack {
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.catalog-attack-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.catalog-attack-name {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.catalog-attack-description {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.catalog-attack .attack-link {
+  flex: 0 0 auto;
+  padding: 2px 0 2px 8px;
+}

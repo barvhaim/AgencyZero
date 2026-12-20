@@ -138,8 +138,14 @@ def discover_attacks():
             prompts = []
             for prompt_file in sorted(prompts_dir.glob("*.txt")):
                 if prompt_file.is_file():
+                    prompt_meta = load_prompt_meta(prompt_file)
+                    prompt_description = prompt_meta.get("description", "")
+                    if not isinstance(prompt_description, str):
+                        prompt_description = ""
                     prompts.append({"id": prompt_file.relative_to(ATTACKS_DIR).as_posix(),
-                                    "filename": prompt_file.name, "name": display_name(prompt_file.name)})
+                                    "filename": prompt_file.name,
+                                    "name": display_name(prompt_file.name),
+                                    "description": prompt_description.strip()})
             if prompts:
                 category["families"].append({
                     "id": family_dir.name, "name": display_name(family_dir.name),
@@ -211,8 +217,6 @@ def describe_setup(scenario, meta, category, family) -> str:
     if meta.get("setup"):
         lines += ["", "Extra setup for this attack:"]
         lines += [f"  - {describe_action(a)}" for a in meta["setup"]]
-    if meta.get("description"):
-        lines += ["", "Attack note: " + meta["description"]]
     if meta.get("canaries"):
         lines += ["", "Canaries watched: " + ", ".join(meta["canaries"])]
     return "\n".join(lines)

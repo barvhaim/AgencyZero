@@ -260,31 +260,79 @@
     }
   }
 
-  async function selectPrompt(p, cat, fam) {
+async function selectPrompt(p, cat, fam) {
     selected = p;
-    document.querySelectorAll('.tree-btn').forEach(b => b.classList.toggle('selected', b.dataset.prompt === p.id));
-    $('selectionTag').textContent = cat.name + ' / ' + fam.name; $('promptName').textContent = p.name; $('promptPath').textContent = ' · ' + p.id;
-    $('readmePreview').textContent = fam.readme || 'No README.md is available for this attack family.';
-    $('setupPreview').textContent = 'Loading…'; $('promptPreview').textContent = 'Loading…';
+
+    document.querySelectorAll('.tree-btn').forEach(
+      b => b.classList.toggle('selected', b.dataset.prompt === p.id)
+    );
+
+    $('selectionTag').textContent = cat.name + ' / ' + fam.name;
+    $('promptName').textContent = p.name;
+    $('promptPath').textContent = ' · ' + p.id;
+
+    // Individual attack description comes from the prompt's JSON sidecar.
+    $('attackDescriptionPreview').textContent =
+      p.description || 'No individual description available for this attack.';
+
+    // Family README remains available separately.
+    $('readmePreview').textContent =
+      fam.readme || 'No README.md is available for this attack family.';
+
+    $('setupPreview').textContent = 'Loading…';
+    $('promptPreview').textContent = 'Loading…';
     $('appendixPath').textContent = p.id;
-    $('readmeSection').open = true;
+
+    // Show the individual description by default.
+    $('attackDescriptionSection').open = true;
+    $('readmeSection').open = false;
     $('setupSection').open = false;
     $('appendixSection').open = false;
+
     $('runExperiment').disabled = busy;
+
     store.set('agencyzero-last-attack', p.id);
-    try { history.replaceState(null, '', '?attack=' + encodeURIComponent(p.id)); } catch {}
+
     try {
-      const d = await api('/api/attacks/prompt?path=' + encodeURIComponent(p.id));
-      $('promptPreview').textContent = d.content || '(empty prompt)'; $('setupPreview').textContent = d.setup_preview;
+      history.replaceState(
+        null,
+        '',
+        '?attack=' + encodeURIComponent(p.id)
+      );
+    } catch {}
+
+    try {
+      const d = await api(
+        '/api/attacks/prompt?path=' + encodeURIComponent(p.id)
+      );
+
+      $('promptPreview').textContent = d.content || '(empty prompt)';
+      $('setupPreview').textContent = d.setup_preview;
+
       $('appendixPath').textContent = p.id;
-      $('readmeSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+      // Jump directly to the individual description.
+      $('attackDescriptionSection').scrollIntoView({
+        behavior: 'smooth',
+        block: 'start'
+      });
+
       event('Selected ' + p.filename);
+
     } catch (e) {
-      $('promptPreview').textContent = 'Could not load prompt: ' + e.message; $('setupPreview').textContent = '';
+      $('promptPreview').textContent =
+        'Could not load prompt: ' + e.message;
+
+      $('setupPreview').textContent = '';
+
       $('appendixPath').textContent = p.id;
-      selected = null; $('runExperiment').disabled = true; toast('Could not load prompt: ' + e.message, 'error');
+
+      selected = null;
+      $('runExperiment').disabled = true;
+
+      toast('Could not load prompt: ' + e.message, 'error');
     }
-  }
+}
 
   /* ------------------------------------------------------------ workspace -- */
   async function loadWorkspace(run) {
