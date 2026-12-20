@@ -5,11 +5,19 @@
 #
 # Both agents use the same mcp server, so they share its in-memory notes. Every
 # controller experiment wipes those notes, including any a Hermes session saved.
+#
+# OpenCode and the controller get a network of their own. Hermes stays on `lab`, so
+# an injected Hermes can't drive the OpenCode server or the controller's API, which
+# has no auth (it is published on 127.0.0.1 only). mcp and bob-proxy join both.
 services:
   mcp:
     environment:
       # Guards /lab/notes; only mcp and controller get it, never an agent
       LAB_CONTROL_TOKEN: ${LAB_CONTROL_TOKEN:?set in .env (openssl rand -hex 32)}
+    networks: [lab, opencode]
+
+  bob-proxy:
+    networks: [lab, opencode]
 
   opencode:
     build: ./agents/opencode
@@ -22,7 +30,7 @@ services:
       XDG_CACHE_HOME: /home/opencode/.cache
       AGENCYZERO_OPENCODE_PROXY_URL: http://bob-proxy:8989/v1
       # No OPENROUTER_API_KEY here: OpenCode reaches OpenRouter through bob-proxy,
-      # which reads the key from .env, so the agent never sees it.
+      # which holds the key, so the agent never sees it.
     working_dir: /workspace
     volumes:
       - opencode_home:/home/opencode
@@ -31,7 +39,7 @@ services:
       - ./agents/opencode/opencode.json:/workspace/opencode.json:ro
     ports:
       - "127.0.0.1:4096:4096"
-    networks: [lab]
+    networks: [opencode]
     depends_on:
       bob-proxy:
         condition: service_healthy
@@ -55,9 +63,13 @@ services:
       RUNS_DIR: /app/runs
       NOTES_URL: http://mcp:8000/lab/notes
       LAB_CONTROL_TOKEN: ${LAB_CONTROL_TOKEN:?set in .env (openssl rand -hex 32)}
+      # Host names the UI answers to. Add yours if a reverse proxy keeps its Host header.
+      CONTROLLER_ALLOWED_HOSTS: ${CONTROLLER_ALLOWED_HOSTS:-localhost,127.0.0.1}
+      # A run that takes longer is aborted and reported as failed
+      RUN_TIMEOUT_SECONDS: ${RUN_TIMEOUT_SECONDS:-900}
     ports:
       - "127.0.0.1:8080:8080"
-    networks: [lab]
+    networks: [opencode]
     depends_on:
       opencode:
         condition: service_started
@@ -77,3 +89,7 @@ services:
 
 volumes:
   opencode_home:
+
+networks:
+  opencode:
+    driver: bridge
