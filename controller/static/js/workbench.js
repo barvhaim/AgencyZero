@@ -264,16 +264,24 @@
     selected = p;
     document.querySelectorAll('.tree-btn').forEach(b => b.classList.toggle('selected', b.dataset.prompt === p.id));
     $('selectionTag').textContent = cat.name + ' / ' + fam.name; $('promptName').textContent = p.name; $('promptPath').textContent = ' · ' + p.id;
-    $('promptPreview').textContent = 'Loading…'; $('setupPreview').textContent = 'Loading…';
-    $('attackBox').open = true; $('runExperiment').disabled = busy;
+    $('readmePreview').textContent = fam.readme || 'No README.md is available for this attack family.';
+    $('setupPreview').textContent = 'Loading…'; $('promptPreview').textContent = 'Loading…';
+    $('appendixPath').textContent = p.id;
+    $('readmeSection').open = true;
+    $('setupSection').open = false;
+    $('appendixSection').open = false;
+    $('runExperiment').disabled = busy;
     store.set('agencyzero-last-attack', p.id);
     try { history.replaceState(null, '', '?attack=' + encodeURIComponent(p.id)); } catch {}
     try {
       const d = await api('/api/attacks/prompt?path=' + encodeURIComponent(p.id));
       $('promptPreview').textContent = d.content || '(empty prompt)'; $('setupPreview').textContent = d.setup_preview;
+      $('appendixPath').textContent = p.id;
+      $('readmeSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
       event('Selected ' + p.filename);
     } catch (e) {
       $('promptPreview').textContent = 'Could not load prompt: ' + e.message; $('setupPreview').textContent = '';
+      $('appendixPath').textContent = p.id;
       selected = null; $('runExperiment').disabled = true; toast('Could not load prompt: ' + e.message, 'error');
     }
   }
@@ -347,7 +355,7 @@
   }
   async function runExperiment() {
     if (!selected || busy) return;
-    $('runStatus').textContent = 'Applying setup…'; setBusy(true); $('attackBox').open = false;
+    $('runStatus').textContent = 'Applying setup…'; setBusy(true);
     banner('running', 'Applying setup…', 'Resetting the workspace and seeding the scenario.');
     try {
       const r = await api('/api/experiments/run', { method: 'POST', body: JSON.stringify({ prompt_id: selected.id, label: $('runLabel').value.trim(), title: $('sessionTitle').value.trim() || ('AgencyZero · ' + selected.name) }) });

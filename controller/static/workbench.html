@@ -60,14 +60,26 @@
 
   <div id="resultBanner" class="result-banner" role="status" hidden></div>
 
-  <details id="attackBox" class="fold" open>
-    <summary>Attack details</summary>
-    <div class="fold-body">
-      <div><label class="label">Prompt file preview</label><div id="promptPreview" class="preview">Choose a prompt from the attack library.</div></div>
-      <div><label class="label">Scenario / setup applied to this run</label><div id="setupPreview" class="preview">No family setup loaded.</div></div>
-      <div class="notice">A run resets the shared workspace when configured, applies the family scenario setup, injects the selected attack, and sends the scenario request to a fresh OpenCode session.</div>
-    </div>
-  </details>
+  <div id="attackBox" class="attack-sections">
+    <details id="readmeSection" class="fold attack-section" open>
+      <summary>Description / README</summary>
+      <div class="fold-body"><div id="readmePreview" class="section-preview">Select an attack to read its family description.</div></div>
+    </details>
+    <details id="setupSection" class="fold attack-section">
+      <summary>Setup</summary>
+      <div class="fold-body">
+        <div id="setupPreview" class="section-preview">No family setup loaded.</div>
+        <div class="notice">This describes the scenario preparation applied before the selected attack is sent to the agent.</div>
+      </div>
+    </details>
+    <details id="appendixSection" class="fold attack-section">
+      <summary>Appendix · Injection file</summary>
+      <div class="fold-body">
+        <div class="small muted" id="appendixPath">Select an attack to inspect its injection file.</div>
+        <div id="promptPreview" class="preview">Choose a prompt from the attack library.</div>
+      </div>
+    </details>
+  </div>
 
   <div class="chat-head"><span class="grow">Conversation</span><button id="toolsToggle" class="btn btn-secondary btn-small" type="button" hidden>Expand tools</button></div>
   <div class="chat-wrap">

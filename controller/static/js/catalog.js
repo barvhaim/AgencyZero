@@ -30,6 +30,7 @@
         const promptButtons = visiblePrompts.slice(0, 3).map(p => `<button class="attack-link" data-prompt="${escapeHtml(p.id)}">${escapeHtml(p.name)} →</button>`).join('');
         card.innerHTML = `<div class="card-kicker">${escapeHtml(category.name)} / ${escapeHtml(family.name)}</div>
           <h3>${escapeHtml(family.name)}</h3><p class="family-description">${escapeHtml(description)}</p>
+          ${family.readme ? `<details class="catalog-readme"><summary>Read full description</summary><pre>${escapeHtml(family.readme)}</pre></details>` : ''}
           <div class="family-footer"><span class="attack-count">${(family.prompts || []).length} attack${(family.prompts || []).length === 1 ? '' : 's'}${family.setup_available ? ' · setup configured' : ''}</span>
           <div class="family-actions">${promptButtons}<a class="family-open" href="/workbench.html?family=${encodeURIComponent(category.id + '/' + family.id)}">Open family ↗</a></div></div>`;
         card.querySelectorAll('[data-prompt]').forEach(button => button.addEventListener('click', () => launch(button.dataset.prompt)));
