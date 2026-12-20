@@ -112,7 +112,11 @@ class LoggerHandler(BaseHTTPRequestHandler):
 
             self._respond(200, b"OK")
 
-        except ValueError:
+        except TimeoutError:
+            # A stalled body read (the socket timeout); TimeoutError is an OSError, so catch it first.
+            self.send_error(408, "Request body timed out")
+        except (ValueError, RecursionError):
+            # RecursionError: deeply nested JSON from an authenticated sender
             self.send_error(400, "Invalid request")
         except OSError:
             self.send_error(500, "Could not write event")
