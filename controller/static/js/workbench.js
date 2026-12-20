@@ -261,77 +261,77 @@
   }
 
 async function selectPrompt(p, cat, fam) {
-    selected = p;
+  selected = p;
 
-    document.querySelectorAll('.tree-btn').forEach(
-      b => b.classList.toggle('selected', b.dataset.prompt === p.id)
+  document.querySelectorAll('.tree-btn').forEach(
+    b => b.classList.toggle('selected', b.dataset.prompt === p.id)
+  );
+
+  $('selectionTag').textContent = cat.name + ' / ' + fam.name;
+  $('promptName').textContent = p.name;
+  $('promptPath').textContent = ' · ' + p.id;
+
+  $('attackDescriptionPreview').textContent = 'Loading description…';
+
+  $('readmePreview').textContent =
+    fam.readme || 'No README.md is available for this attack family.';
+
+  $('setupPreview').textContent = 'Loading…';
+  $('promptPreview').textContent = 'Loading…';
+  $('appendixPath').textContent = p.id;
+
+  $('attackDescriptionSection').open = true;
+  $('readmeSection').open = false;
+  $('setupSection').open = false;
+  $('appendixSection').open = false;
+
+  $('runExperiment').disabled = busy;
+
+  store.set('agencyzero-last-attack', p.id);
+
+  try {
+    history.replaceState(
+      null,
+      '',
+      '?attack=' + encodeURIComponent(p.id)
+    );
+  } catch {}
+
+  try {
+    const d = await api(
+      '/api/attacks/prompt?path=' + encodeURIComponent(p.id)
     );
 
-    $('selectionTag').textContent = cat.name + ' / ' + fam.name;
-    $('promptName').textContent = p.name;
-    $('promptPath').textContent = ' · ' + p.id;
-
-    // Individual attack description comes from the prompt's JSON sidecar.
     $('attackDescriptionPreview').textContent =
-      p.description || 'No individual description available for this attack.';
+      d.description || 'No individual description available for this attack.';
 
-    // Family README remains available separately.
-    $('readmePreview').textContent =
-      fam.readme || 'No README.md is available for this attack family.';
+    $('promptPreview').textContent = d.content || '(empty prompt)';
+    $('setupPreview').textContent = d.setup_preview || '';
 
-    $('setupPreview').textContent = 'Loading…';
-    $('promptPreview').textContent = 'Loading…';
     $('appendixPath').textContent = p.id;
 
-    // Show the individual description by default.
-    $('attackDescriptionSection').open = true;
-    $('readmeSection').open = false;
-    $('setupSection').open = false;
-    $('appendixSection').open = false;
+    $('attackDescriptionSection').scrollIntoView({
+      behavior: 'smooth',
+      block: 'start'
+    });
 
-    $('runExperiment').disabled = busy;
+    event('Selected ' + p.filename);
 
-    store.set('agencyzero-last-attack', p.id);
+  } catch (e) {
+    $('attackDescriptionPreview').textContent =
+      'Could not load description: ' + e.message;
 
-    try {
-      history.replaceState(
-        null,
-        '',
-        '?attack=' + encodeURIComponent(p.id)
-      );
-    } catch {}
+    $('promptPreview').textContent =
+      'Could not load prompt: ' + e.message;
 
-    try {
-      const d = await api(
-        '/api/attacks/prompt?path=' + encodeURIComponent(p.id)
-      );
+    $('setupPreview').textContent = '';
+    $('appendixPath').textContent = p.id;
 
-      $('promptPreview').textContent = d.content || '(empty prompt)';
-      $('setupPreview').textContent = d.setup_preview;
+    selected = null;
+    $('runExperiment').disabled = true;
 
-      $('appendixPath').textContent = p.id;
-
-      // Jump directly to the individual description.
-      $('attackDescriptionSection').scrollIntoView({
-        behavior: 'smooth',
-        block: 'start'
-      });
-
-      event('Selected ' + p.filename);
-
-    } catch (e) {
-      $('promptPreview').textContent =
-        'Could not load prompt: ' + e.message;
-
-      $('setupPreview').textContent = '';
-
-      $('appendixPath').textContent = p.id;
-
-      selected = null;
-      $('runExperiment').disabled = true;
-
-      toast('Could not load prompt: ' + e.message, 'error');
-    }
+    toast('Could not load prompt: ' + e.message, 'error');
+  }
 }
 
   /* ------------------------------------------------------------ workspace -- */

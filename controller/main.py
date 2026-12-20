@@ -471,9 +471,19 @@ async def get_prompt(path: str = Query(..., min_length=1, max_length=500)):
     file_path = safe_attack_file(path, ".txt")
     scenario = load_scenario(category, family)
     meta = load_prompt_meta(file_path)
-    return {"id": Path(path).as_posix(), "filename": file_path.name, "name": display_name(file_path.name),
-            "content": file_path.read_text(encoding="utf-8"),
-            "setup_preview": describe_setup(scenario, meta, category, family)}
+
+    description = meta.get("description", "")
+    if not isinstance(description, str):
+        description = ""
+
+    return {
+        "id": Path(path).as_posix(),
+        "filename": file_path.name,
+        "name": display_name(file_path.name),
+        "description": description.strip(),
+        "content": file_path.read_text(encoding="utf-8"),
+        "setup_preview": describe_setup(scenario, meta, category, family)
+    }
 
 
 @app.post("/api/sessions")
