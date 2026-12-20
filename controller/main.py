@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 app = FastAPI(title="AgencyZero Controller")
 
 OPENCODE_URL = os.getenv("OPENCODE_URL", "http://opencode:4096").rstrip("/")
-ATTACKS_DIR = Path(os.getenv("ATTACKS_DIR", "/app/attacks_catalog")).resolve()
+ATTACKS_DIR = Path(os.getenv("ATTACKS_DIR", "/app/attacks")).resolve()
 WORKSPACE_DIR = Path(os.getenv("WORKSPACE_DIR", "/workspace")).resolve()
 RUNS_DIR = Path(os.getenv("RUNS_DIR", "/app/runs")).resolve()
 # Lab control route added to mcp/server.py (GET list, POST seed, DELETE clear).
