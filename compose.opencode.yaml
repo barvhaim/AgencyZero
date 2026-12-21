@@ -34,6 +34,7 @@ services:
     working_dir: /workspace
     volumes:
       - opencode_home:/home/opencode
+      - ./agents/opencode/plugins:/home/opencode/.config/opencode/plugins:ro
       # Outside ./data/workspace (Hermes's workspace), so Hermes can't touch experiment files
       - ./data/opencode/workspace:/workspace
       - ./agents/opencode/opencode.json:/workspace/opencode.json:ro
