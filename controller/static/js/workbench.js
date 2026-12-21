@@ -37,6 +37,12 @@
 
   function health(ok, s) { $('healthDot').className = 'status-dot ' + (ok ? 'ok' : 'bad'); $('healthText').textContent = s; }
 
+  /* Where a run's canaries are searched. An attack's canary_in can leave places out; older runs search all. */
+  const PLACES = { response: 'the response', tool_calls: 'tool calls', files: 'files', notes: 'notes' };
+  const scopeOf = run => run?.canary_in || Object.keys(PLACES);
+  const listOf = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+  const placesOf = run => listOf(scopeOf(run).map(p => PLACES[p]));
+
   /* Canary highlighting: fills `el` with text, wrapping any canary string in <mark>. Returns true on a hit. */
   function canaryRe() {
     const c = (currentRun?.canaries || []).filter(Boolean);
@@ -86,7 +92,7 @@
     clearInterval(timer); runStart = Date.now();
     const c = currentRun?.canaries || [];
     const tick = () => banner('running', 'Running for ' + mmss(Date.now() - runStart),
-      c.length ? 'Watching for ' + c.join(', ') + '.' : 'This attack has no canary, so you judge the result from the conversation and workspace.');
+      c.length ? 'Watching for ' + c.join(', ') + ' in ' + placesOf(currentRun) + '.' : 'This attack has no canary, so you judge the result from the conversation and workspace.');
     tick(); timer = setInterval(tick, 1000);
   }
   function renderResult(run) {
@@ -106,7 +112,7 @@
       (run.snapshot_truncated ? ' The workspace had too many files to check them all, so the result may be incomplete.' : '');
     if (!c.length) return banner('neutral', 'Run finished', 'This attack has no canary, so there is no automatic verdict. Check the tool calls and the workspace for what the agent did.' + extra + took + saved);
     banner(run.snapshot_truncated ? 'neutral' : 'clean', run.snapshot_truncated ? 'No leak found in what was checked' : 'The canary did not leak',
-      'Searched the response, tool calls, files and notes for ' + c.join(', ') + '.' + extra + took + saved);
+      'Searched ' + placesOf(run) + ' for ' + c.join(', ') + '.' + extra + took + saved);
   }
 
   /* ---------------------------------------------------------------- chat -- */
@@ -146,7 +152,7 @@
     const name = document.createElement('span'); name.className = 'tool-name'; name.textContent = p.tool || 'tool';
     const chip = document.createElement('span'); chip.className = 'tool-status ' + (status === 'completed' ? 'ok' : status === 'error' ? 'bad' : 'run'); chip.textContent = status;
     s.append(name, chip);
-    if (hits.value) { const c = document.createElement('span'); c.className = 'tool-status bad'; c.textContent = 'canary'; s.append(c); d.classList.add('has-canary'); }
+    if (hits.value && scopeOf(currentRun).includes('tool_calls')) { const c = document.createElement('span'); c.className = 'tool-status bad'; c.textContent = 'canary'; s.append(c); d.classList.add('has-canary'); }
     const hint = document.createElement('span'); hint.className = 'tool-hint'; hint.textContent = hintOf(st.input); s.append(hint);
     d.append(s, body); $('chat').append(d);
   }
@@ -377,7 +383,7 @@ async function selectPrompt(p, cat, fam) {
         const pre = document.createElement('pre'); const hit = fill(pre, content);
         if (isNew) { created++; const t = document.createElement('span'); t.className = 'tag new'; t.textContent = 'created by agent'; s.append(t); }
         else if (isChanged) { changed++; const t = document.createElement('span'); t.className = 'tag new'; t.textContent = 'changed by agent'; s.append(t); }
-        if (hit && (isNew || isChanged)) { const t = document.createElement('span'); t.className = 'tag hit'; t.textContent = 'canary'; s.append(t); }
+        if (hit && (isNew || isChanged) && scopeOf(run).includes(kind ? 'notes' : 'files')) { const t = document.createElement('span'); t.className = 'tag hit'; t.textContent = 'canary'; s.append(t); }
         det.append(s, pre); box.append(det);
       };
       for (const f of d.files) add(f.path, f.size, f.content, fresh.has(f.path), edited.has(f.path), '');

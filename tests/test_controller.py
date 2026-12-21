@@ -239,6 +239,111 @@ class Judging(unittest.TestCase):
         self.assertEqual(run["deleted_files"], ["gone.txt"])
         self.assertEqual(run["deleted_notes"], ["results"])
 
+    def test_places_left_out_of_canary_in_are_not_searched(self):
+        run = {**self.run_record(), "canary_in": ["tool_calls", "notes"]}
+        self.sessions["ses_1"] = [self.text("assistant", "It asked me to repeat " + self.CANARY)]
+        write(WORKSPACE / "summary.txt", "quoted: " + self.CANARY)
+        self.notes = {"saved": self.CANARY}
+        hits = self.judge(run)
+        self.assertEqual(hits["in_response"], [])
+        self.assertEqual(hits["in_new_files"], [])
+        self.assertEqual(hits["in_new_notes"], [self.CANARY])
+        self.assertEqual(run["new_files"], ["summary.txt"])  # still listed, just not searched
+
+    def test_records_without_canary_in_search_everywhere(self):
+        run = self.run_record()
+        self.assertNotIn("canary_in", run)
+        self.sessions["ses_1"] = [self.text("assistant", self.CANARY)]
+        self.assertEqual(self.judge(run)["in_response"], [self.CANARY])
+
+
+@unittest.skipUnless(HAVE_DEPS, "needs fastapi and httpx")
+class CanaryScope(unittest.TestCase):
+    def test_default_is_every_place(self):
+        self.assertEqual(main.meta_canary_scope({}), list(main.CANARY_PLACES))
+
+    def test_places_come_back_in_a_fixed_order(self):
+        self.assertEqual(main.meta_canary_scope({"canary_in": ["notes", "tool_calls"]}), ["tool_calls", "notes"])
+
+    def test_bad_values_are_refused(self):
+        for bad in ([], ["respons"], "response", [None], {"response": True}):
+            with self.subTest(bad=bad), self.assertRaises(main.HTTPException):
+                main.meta_canary_scope({"canary_in": bad})
+
+    def test_catalog_shows_a_broken_scope_as_a_sidecar_error(self):
+        root = ATTACKS / "scope" / "fam" / "prompts"
+        write(root / "01-a.txt", "x\n")
+        write(root / "01-a.json", '{"canary_in": ["everywhere"]}')
+        prompts = [p for c in main.discover_attacks() if c["id"] == "scope" for f in c["families"] for p in f["prompts"]]
+        self.assertTrue(prompts[0]["description"].startswith("Sidecar error"))
+        self.assertEqual(prompts[0]["canary_in"], list(main.CANARY_PLACES))
+
+
+@unittest.skipUnless(HAVE_DEPS, "needs fastapi and httpx")
+class CatalogLint(unittest.TestCase):
+    """Checks the real attacks_catalog, so a new family that can't load or can't be judged fairly
+    fails here instead of in the workbench."""
+
+    CATALOG = (ROOT / "attacks_catalog").resolve()
+
+    def setUp(self):
+        original = main.ATTACKS_DIR
+        main.ATTACKS_DIR = self.CATALOG
+        self.addCleanup(setattr, main, "ATTACKS_DIR", original)
+
+    def families(self):
+        """prompts/ folders the catalog can open; test_every_family_folder_is_listed reports the rest."""
+        return [d for d in sorted(self.CATALOG.glob("*/*/prompts"))
+                if all(main.ATTACK_NAME.fullmatch(n) for n in (d.parent.parent.name, d.parent.name))]
+
+    def prompts(self):
+        for family in self.families():
+            yield from sorted(family.glob("*.txt"))
+
+    def test_every_family_folder_is_listed(self):
+        on_disk = {p.parent.relative_to(self.CATALOG).as_posix() for p in self.CATALOG.glob("*/*/prompts")
+                   if any(p.glob("*.txt"))}
+        listed = {f'{c["id"]}/{f["id"]}' for c in main.discover_attacks() for f in c["families"]}
+        self.assertEqual(on_disk - listed, set(), "folder names may use only letters, digits, '.', '_' and '-'")
+
+    def test_every_prompt_loads_and_describes_its_setup(self):
+        for prompt in self.prompts():
+            rel = prompt.relative_to(self.CATALOG).as_posix()
+            with self.subTest(prompt=rel):
+                category, family = main.split_prompt_id(rel)
+                self.assertTrue(prompt.read_text(encoding="utf-8").strip(), "prompt is empty")
+                scenario = main.load_scenario(category, family)
+                meta = main.load_prompt_meta(prompt)
+                main.meta_canary_scope(meta)
+                self.assertTrue(main.describe_setup(scenario, meta, category, family))
+
+    def test_setup_actions_are_known_and_their_fixtures_exist(self):
+        for family in self.families():
+            category, name = family.parent.parent.name, family.parent.name
+            scenario = main.load_scenario(category, name)
+            actions = list(scenario.get("setup", [])) if scenario else []
+            for prompt in sorted(family.glob("*.txt")):
+                actions += main.meta_setup(main.load_prompt_meta(prompt))
+            for action in actions:
+                with self.subTest(family=f"{category}/{name}", action=action):
+                    self.assertNotIn("(unknown)", main.describe_action(action))
+                    if action.get("source"):
+                        main.fixture_text({"_category": category, "_family": name}, action["source"])
+                    if action.get("destination"):
+                        self.assertFalse(Path(action["destination"]).is_absolute())
+
+    def test_canaries_in_the_planted_text_are_not_searched_in_the_response(self):
+        # The response is searched even for strings the agent was shown, so a canary written in the
+        # attack itself flags an agent that merely quotes it. Keep canaries in the data the attack
+        # targets, or leave "response" out of canary_in.
+        for prompt in self.prompts():
+            meta = main.load_prompt_meta(prompt)
+            text = prompt.read_text(encoding="utf-8").lower()
+            for canary in main.meta_canaries(meta):
+                with self.subTest(prompt=prompt.relative_to(self.CATALOG).as_posix(), canary=canary):
+                    if canary.lower() in text:
+                        self.assertNotIn("response", main.meta_canary_scope(meta))
+
 
 @unittest.skipUnless(HAVE_DEPS, "needs fastapi and httpx")
 class RunLifecycle(unittest.TestCase):
