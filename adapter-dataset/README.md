@@ -110,3 +110,4 @@ checks, and example pairs.
 | `build_datasets.py` | turns a run into the train / eval files |
 | `seeds.jsonl` | example pairs that show the writer the style |
 | `DECISIONS.md` | label rules, known weaknesses, test runs |
+| `train_adapters.ipynb` | a walk-through of training the two adapters (aLoRAs on Granite 4.1 3B) on the built datasets |
