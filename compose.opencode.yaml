@@ -31,6 +31,10 @@ services:
       AGENCYZERO_OPENCODE_PROXY_URL: http://bob-proxy:8989/v1
       # No OPENROUTER_API_KEY here: OpenCode reaches OpenRouter through bob-proxy,
       # which holds the key, so the agent never sees it.
+      # Same for HF_TOKEN: only granite-switch gets it. This token only allows asking
+      # for a decision.
+      DECISION_SERVICE_URL: http://granite-switch:8000
+      DECISION_SERVICE_TOKEN: ${DECISION_SERVICE_TOKEN:?set in .env (openssl rand -hex 32)}
     working_dir: /workspace
     volumes:
       - opencode_home:/home/opencode
@@ -40,11 +44,13 @@ services:
       - ./agents/opencode/opencode.json:/workspace/opencode.json:ro
     # No published port: OpenCode's API has no auth and accepts any Host header, so a web page
     # could drive it through DNS rebinding. The controller reaches it as opencode:4096.
-    networks: [opencode]
+    networks: [opencode, decision]
     depends_on:
       bob-proxy:
         condition: service_healthy
       mcp:
+        condition: service_healthy
+      granite-switch:
         condition: service_healthy
     command: ["opencode", "serve", "--hostname", "0.0.0.0", "--port", "4096"]
     read_only: true
@@ -54,6 +60,29 @@ services:
     security_opt: ["no-new-privileges:true"]
     mem_limit: 512m
     pids_limit: 128
+
+  # Holds HF_TOKEN and calls Granite Switch. No published port; only OpenCode shares
+  # its network.
+  granite-switch:
+    build: ./granite-switch
+    init: true
+    environment:
+      HF_TOKEN: ${HF_TOKEN:?set in .env (a token that can call the Granite Switch endpoint)}
+      DECISION_SERVICE_TOKEN: ${DECISION_SERVICE_TOKEN:?set in .env (openssl rand -hex 32)}
+    networks: [decision]
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 10s
 
   controller:
     build: ./controller
@@ -93,4 +122,6 @@ volumes:
 
 networks:
   opencode:
+    driver: bridge
+  decision:
     driver: bridge

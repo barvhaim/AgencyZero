@@ -6,14 +6,13 @@ import time
 from collections import deque
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .auth import authenticate
 from .callback import publish_decision
 from .decision import evaluate_decision
-
-from fastapi.responses import JSONResponse
 
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -28,6 +27,49 @@ rate_limit_lock = asyncio.Lock()
 inference_semaphore = asyncio.Semaphore(
     MAX_CONCURRENT_INFERENCES
 )
+
+
+class BodySizeLimit:
+    """Reject oversized bodies, then replay the body to the app."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        body = bytearray()
+        more_body = True
+
+        while more_body:
+            message = await receive()
+
+            if message["type"] == "http.disconnect":
+                return
+
+            body.extend(message.get("body", b""))
+            more_body = message.get("more_body", False)
+
+            if len(body) > MAX_REQUEST_BYTES:
+                response = JSONResponse(
+                    status_code=413,
+                    content={"detail": "Request body too large"},
+                )
+                return await response(scope, receive, send)
+
+        replayed = False
+
+        async def replay():
+            nonlocal replayed
+
+            if replayed:
+                return await receive()
+
+            replayed = True
+            return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        await self.app(scope, replay, send)
 
 
 class DecisionRequest(BaseModel):
@@ -56,47 +98,11 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AgencyZero Granite Switch",
     lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
-
-
-@app.middleware("http")
-async def limit_request_size(request: Request, call_next):
-    content_length = request.headers.get("content-length")
-
-    if content_length:
-        try:
-            if int(content_length) > MAX_REQUEST_BYTES:
-                return JSONResponse(
-                    status_code=413,
-                    content={"detail": "Request body too large"},
-                )
-        except ValueError:
-            return JSONResponse(
-                status_code=400,
-                content={"detail": "Invalid Content-Length"},
-            )
-
-    body = bytearray()
-
-    async for chunk in request.stream():
-        body.extend(chunk)
-
-        if len(body) > MAX_REQUEST_BYTES:
-            return JSONResponse(
-                status_code=413,
-                content={"detail": "Request body too large"},
-            )
-
-    async def receive():
-        return {
-            "type": "http.request",
-            "body": bytes(body),
-            "more_body": False,
-        }
-
-    request = Request(request.scope, receive)
-
-    return await call_next(request)
+app.add_middleware(BodySizeLimit)
 
 
 async def enforce_rate_limit() -> None:
@@ -163,6 +169,12 @@ async def decision(request: DecisionRequest):
     finally:
         if acquired:
             inference_semaphore.release()
+
+    logger.info(
+        "Decision for call %s: %s",
+        request.call_id,
+        ", ".join(f"{d['option']}={d['probability']:.4f}" for d in decisions),
+    )
 
     # Do not hold an inference slot while publishing the callback.
     try:

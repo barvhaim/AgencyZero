@@ -6,8 +6,9 @@ import os
 import httpx
 
 
-ENDPOINT = (
-    "https://6ae0d355a780ebab08c36ba1.endpoints.huggingface.cloud/v1"
+ENDPOINT = os.getenv(
+    "GRANITE_ENDPOINT",
+    "https://6ae0d355a780ebab08c36ba1.endpoints.huggingface.cloud/v1",
 )
 MODEL = "granite-switch"
 
@@ -53,10 +54,10 @@ async def evaluate_decision(state: str) -> list[dict]:
         "temperature": 0,
         "logprobs": True,
         "top_logprobs": 20,
-        "extra_body": {
-            "chat_template_kwargs": {
-                "adapter_name": "decision",
-            },
+        # Top level on the wire. `extra_body` is only an OpenAI SDK argument
+        # that the SDK merges into the body; sent literally it is ignored.
+        "chat_template_kwargs": {
+            "adapter_name": "decision",
         },
     }
 
@@ -67,15 +68,17 @@ async def evaluate_decision(state: str) -> list[dict]:
         pool=5.0,
     )
 
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.post(
-            f"{ENDPOINT}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {HF_TOKEN}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-        )
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(
+                f"{ENDPOINT}/chat/completions",
+                headers={"Authorization": f"Bearer {HF_TOKEN}"},
+                json=payload,
+            )
+    except httpx.HTTPError as error:
+        raise RuntimeError(
+            f"Could not reach Granite Switch: {type(error).__name__}"
+        ) from None
 
     if not response.is_success:
         # Avoid logging or returning the full upstream response body.
@@ -83,13 +86,12 @@ async def evaluate_decision(state: str) -> list[dict]:
             f"Granite Switch returned HTTP {response.status_code}"
         )
 
-    result = response.json()
-
     try:
+        result = response.json()
         alternatives = (
             result["choices"][0]["logprobs"]["content"][0]["top_logprobs"]
         )
-    except (KeyError, IndexError, TypeError):
+    except (KeyError, IndexError, TypeError, ValueError):
         raise RuntimeError(
             "Granite Switch response did not contain top log probabilities"
         ) from None

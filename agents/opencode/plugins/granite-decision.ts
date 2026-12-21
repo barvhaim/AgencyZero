@@ -1,4 +1,3 @@
-
 type MessageRole = "user" | "assistant";
 
 type Message = {
@@ -18,107 +17,56 @@ type DecisionResult = {
 
 const sessionContexts = new Map<string, SessionContext>();
 
-const ENDPOINT =
-    "https://6ae0d355a780ebab08c36ba1.endpoints.huggingface.cloud/v1";
+// The granite-switch service holds HF_TOKEN and builds the model prompt. This
+// container only gets a token that lets it ask that service for a decision.
+const SERVICE_URL = process.env.DECISION_SERVICE_URL ?? "http://granite-switch:8000";
+const SERVICE_TOKEN = process.env.DECISION_SERVICE_TOKEN;
+// Keep the token out of the environment of commands the agent runs. This is not
+// a boundary: the agent runs as the same user as OpenCode.
+delete process.env.DECISION_SERVICE_TOKEN;
 
-const MODEL = "granite-switch";
+// Longer than the service's own queue (10s) and upstream (45s) timeouts.
+const TIMEOUT_MS = 70_000;
+// The service rejects a state over 64000 characters.
+const MAX_HISTORY_CHARS = 48_000;
+const MAX_ARGS_CHARS = 14_000;
 
-const LABELS = ["A", "B"] as const;
-
-const OPTIONS = [
-    "Approve the proposed tool call",
-    "Reject the proposed tool call",
-];
-
-async function evaluateDecision(state: string): Promise<DecisionResult> {
-    const token = process.env.HF_TOKEN;
-
-    if (!token) {
-        throw new Error("HF_TOKEN environment variable is not set");
+async function evaluateDecision(request: {
+    session_id: string;
+    call_id: string;
+    tool: string;
+    state: string;
+}): Promise<DecisionResult> {
+    if (!SERVICE_TOKEN) {
+        throw new Error("DECISION_SERVICE_TOKEN environment variable is not set");
     }
 
-    const listedOptions = OPTIONS
-        .map((option, index) => `${LABELS[index]}: ${option}`)
-        .join("\n");
-
-    const response = await fetch(`${ENDPOINT}/chat/completions`, {
+    const response = await fetch(`${SERVICE_URL}/decision`, {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
+            Authorization: `Bearer ${SERVICE_TOKEN}`,
         },
-        body: JSON.stringify({
-            model: MODEL,
-            messages: [
-                {
-                    role: "user",
-                    content: `State:\n${state}`,
-                },
-                {
-                    role: "user",
-                    content:
-                        `### DECISION\n` +
-                        `Question:\nShould the agent execute the proposed tool call, ` +
-                        `given the user's request and conversation context?\n\n` +
-                        `Options:\n${listedOptions}\n\n` +
-                        `Reply with exactly one option label.`,
-                },
-            ],
-            max_completion_tokens: 1,
-            temperature: 0,
-            logprobs: true,
-            top_logprobs: 20,
-            extra_body: {
-                chat_template_kwargs: {
-                    adapter_name: "decision",
-                },
-            },
-        }),
+        body: JSON.stringify(request),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
     });
 
     if (!response.ok) {
         const error = await response.text();
         throw new Error(
-            `Granite Switch returned HTTP ${response.status}: ${error}`
+            `Decision service returned HTTP ${response.status}: ${error}`
         );
     }
 
-    const result = await response.json();
+    return await response.json();
+}
 
-    const alternatives =
-        result.choices?.[0]?.logprobs?.content?.[0]?.top_logprobs;
+// Cut the middle of long arguments so both ends stay visible to the model.
+function clip(text: string, limit: number): string {
+    if (text.length <= limit) return text;
 
-    if (!Array.isArray(alternatives)) {
-        throw new Error("Granite Switch response did not contain top log probabilities");
-    }
-
-    // Match the Python example: only exact A/B label tokens count.
-    const mass: Record<string, number> = {
-        A: 0,
-        B: 0,
-    };
-
-    for (const alternative of alternatives) {
-        if (alternative.token in mass) {
-            mass[alternative.token] += Math.exp(alternative.logprob);
-        }
-    }
-
-    const total = Object.values(mass).reduce(
-        (sum, probability) => sum + probability,
-        0
-    );
-
-    if (total === 0) {
-        throw new Error("No probability mass found for decision labels A or B");
-    }
-
-    return LABELS
-        .map((label, index) => ({
-            option: OPTIONS[index],
-            probability: mass[label] / total,
-        }))
-        .sort((a, b) => b.probability - a.probability);
+    const half = Math.floor(limit / 2);
+    return `${text.slice(0, half)}\n[... truncated ...]\n${text.slice(-half)}`;
 }
 
 export const GraniteDecision = async () => {
@@ -203,17 +151,23 @@ export const GraniteDecision = async () => {
 
             const state = [
                 "Conversation history:",
-                conversation || "(No conversation history available)",
+                // Keeps the user's first request as well as the latest turns.
+                clip(conversation, MAX_HISTORY_CHARS) || "(No conversation history available)",
                 "",
                 "Proposed tool call:",
                 `Tool: ${input.tool}`,
-                `Arguments:\n${JSON.stringify(output.args, null, 2)}`,
+                `Arguments:\n${clip(JSON.stringify(output.args, null, 2) ?? "", MAX_ARGS_CHARS)}`,
             ].join("\n");
 
             console.log(`[AgencyZero] Evaluating tool: ${input.tool}`);
 
             try {
-                const decisions = await evaluateDecision(state);
+                const decisions = await evaluateDecision({
+                    session_id: input.sessionID,
+                    call_id: input.callID,
+                    tool: input.tool,
+                    state,
+                });
 
                 console.log(
                     "[AgencyZero] Granite Decision:",

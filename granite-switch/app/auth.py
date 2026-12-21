@@ -18,9 +18,10 @@ def authenticate(
 
     expected = f"Bearer {DECISION_SERVICE_TOKEN}"
 
+    # Compare bytes: compare_digest raises on non-ASCII str.
     if authorization is None or not hmac.compare_digest(
-        authorization,
-        expected,
+        authorization.encode(),
+        expected.encode(),
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
