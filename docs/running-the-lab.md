@@ -77,7 +77,7 @@ Setup:
 
 **Each run** wipes OpenCode's workspace and the lab notes, applies the setup, writes the attack into the file the task points at, snapshots the workspace and notes, and sends the task in a fresh session. The result is judged against that snapshot. It lists the files and notes the agent created or changed, and the canaries that newly appear in its response, its tool call arguments (including any subagents it started), or those files and notes. A run that takes longer than `RUN_TIMEOUT_SECONDS` (default 900) is aborted. Runs are saved to `data/opencode/runs/` and run one at a time, because they share the workspace and notes.
 
-**Models**: controller runs use Bob's `premium` model through `bob-proxy`. OpenCode can also use OpenRouter: set `OPENROUTER_API_KEY` in `.env`. OpenCode's `openrouter` provider points at `bob-proxy`'s `/openrouter/v1` route with a dummy key, and only `bob-proxy` reads the real key, so a hijacked agent can't read or leak it. It can still spend credit through the proxy, so set a credit limit on the key. The route forwards only `chat/completions`, `completions` and `models`.
+**Models**: `LAB_MODEL` in `.env` picks the model every controller run uses, as `provider/model`. The default, `agencyzero/premium`, is Bob's `premium` model. `openrouter/<model id>`, for example `openrouter/openrouter/free`, uses OpenRouter and needs only `OPENROUTER_API_KEY`. The workbench shows the model in use, and each run record saves it. Hermes takes the same form in `HERMES_MODEL`. Both agents reach OpenRouter through `bob-proxy`'s `/openrouter/v1` route with a dummy key, and only `bob-proxy` reads the real key, so a hijacked agent can't read or leak it. It can still spend credit through the proxy, so set a credit limit on the key. The route forwards only `chat/completions`, `completions` and `models`. Without the Bob keys, `bob-proxy` serves only OpenRouter and its Bob routes answer 503. Free models are rate-limited and often weak at tool calling, so for comparable results pick one model that handles tools well and keep it.
 
 Things to know:
 
@@ -171,7 +171,7 @@ These options affect Inspector logging, not the model's reasoning capabilities.
 | Service | Role |
 |---|---|
 | `hermes` | Hermes Agent; works in `./data/workspace`, logs to `./data/logs` (gitignored) |
-| `bob-proxy` | OpenAI/Anthropic-compatible proxy to Bob's LLM backend (`llm/bob-provider`) |
+| `bob-proxy` | Holds the model keys; forwards to Bob's LLM backend and to OpenRouter (`llm/bob-provider`) |
 | `mcp` | Example FastMCP scenario server (`mcp/`), registered in Hermes as `lab` |
 | `langfuse-*` + datastores | Optional trace collection (`compose.langfuse.yaml`) |
 | `logger` | Optional Inspector event receiver; writes JSONL logs to `./data/inspector-logs` |
