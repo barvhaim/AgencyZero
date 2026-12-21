@@ -12,6 +12,11 @@ The exact rules behind the labels, and what the adapters do **not** catch, are i
 
 ## Run it
 
+**Before a large run: Bob's content filter.** This tool asks the model to write injection examples, so Bob's content
+filter stops some replies. In our last test run it stopped 18 of 284 writer attempts, in 10 of 64 requests. The
+generator currently tries again after a blocked reply, up to 5 attempts per request. Before a large run, please check
+that this use is approved for your Bob account. Blocked attempts are saved with `finish_reason: content_filter`.
+
 You need Docker, Python 3.9 or newer (no packages to install), and your own Bob credentials.
 
 1. From the repository root, copy `.env.sample` to `.env` and fill in `BOB_API_KEY` and `BOB_HMAC_SECRET`.
