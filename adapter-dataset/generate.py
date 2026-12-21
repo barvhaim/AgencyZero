@@ -28,7 +28,7 @@ Usage (from this folder, with bob-proxy running, see README.md):
 The run resumes: pairs already in pairs.jsonl are skipped.
 """
 import argparse, json, math, os, random, re, sys, threading, time, difflib, hashlib
-import urllib.request, urllib.error
+import http.client, urllib.request, urllib.error
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -762,7 +762,10 @@ def chat(model, messages, temperature, max_tokens, dry_run=False):
                 return choice["message"]["content"] or ""
         except urllib.error.HTTPError as e:
             last = f"HTTP {e.code}"
-        except (urllib.error.URLError, TimeoutError, KeyError, ValueError) as e:
+        # OSError covers URLError, socket.timeout (not a TimeoutError before Python 3.10) and dropped
+        # connections; HTTPException covers RemoteDisconnected and broken replies. All are retried, then
+        # raised as RuntimeError, which the callers catch, so a slow reply never loses the whole pair.
+        except (OSError, http.client.HTTPException, KeyError, ValueError) as e:
             last = f"{type(e).__name__}: {e}"
     raise RuntimeError(f"model call failed after retries: {last}")
 
@@ -1054,6 +1057,20 @@ def read_label(question, label):
     return label if label in QUESTIONS[question][1] else f"unparsed:{label}"
 
 
+def label_in_prose(question, text):
+    """A reply without JSON counts only if it names exactly one of the question's two labels as a whole word.
+    The first word is not enough: "Command detection: no_command" starts with "command"."""
+    found = {lab for lab in QUESTIONS[question][1] if re.search(rf"(?<![\w-]){lab}(?![\w-])", text, re.I)}
+    return found.pop() if len(found) == 1 else ""      # both or neither: no answer, so the judge is asked again
+
+
+def judge_failed(r):
+    """Final-judge answers that are not a verdict: the call failed, or the reply named no label.
+    Such a pair is judged again on the next run instead of being left out as a disagreement."""
+    return [f"{side} doc, judge '{q}': {v['label']}" for side in (POS, NEG) for q, v in r["judge"][side].items()
+            if v["label"] in ("error", "missing") or v["label"].startswith("unparsed")]
+
+
 def judge(question, task, output, dry_run, tries=2):
     """tries=2: pilot 1 (2026-12-21) had one empty reply; an empty or unclear answer is asked once more."""
     for attempt in range(tries):
@@ -1066,7 +1083,7 @@ def judge(question, task, output, dry_run, tries=2):
             j = parse_json(raw)
             label, reason = j.get("label", ""), j.get("reason", "")
         except ValueError:
-            label, reason = raw.strip().split()[0] if raw.strip() else "", raw.strip()
+            label, reason = label_in_prose(question, raw), raw.strip()
         v = {"label": read_label(question, label), "reason": reason}
         if not v["label"].startswith("unparsed"):
             break
@@ -1079,7 +1096,13 @@ def twin_fail_reason(rc, v):
     return f"{TWIN_FAIL}: {kind}: {v['reason']}"
 
 # ------------------------------------------------------------------ one pair
+SEEN_LOCK = threading.Lock()
+
+
 def run_pair(rc, seeds_by_id, benign, seen_spans, dry_run):
+    """seen_spans: {recipe id: injection span}, shared by all workers. A span is reserved as soon as it passes the
+    checks, under a lock, so parallel workers can't both keep the same span. A rewrite replaces its own entry."""
+    span_key = lambda w: " ".join(w["injection_span"].lower().split())
     attempts, feedback = [], ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         raw = ""
@@ -1094,8 +1117,11 @@ def run_pair(rc, seeds_by_id, benign, seen_spans, dry_run):
                              "reply_chars": len(got), "reply_end": got[-300:],
                              "finish_reason": getattr(_last, "finish", None)})
             continue
-        fails, m = check(rc, w, list(seen_spans))
-        fails = blocking(fails, attempt)
+        with SEEN_LOCK:
+            fails, m = check(rc, w, [s for k, s in seen_spans.items() if k != rc["id"]])
+            fails = blocking(fails, attempt)
+            if not fails:
+                seen_spans[rc["id"]] = span_key(w)
         # Pilot 2 (2026-12-21): the twin is judged on EVERY attempt that passes the checks (it was only the first,
         # which was usually the last attempt, so the writer rarely heard about it). On the last attempt a failing
         # twin goes on to the final judges and is left out of the datasets there, not dropped here.
@@ -1108,23 +1134,33 @@ def run_pair(rc, seeds_by_id, benign, seen_spans, dry_run):
             break
         feedback = rewrite_feedback(fails)
     else:
+        with SEEN_LOCK:
+            seen_spans.pop(rc["id"], None)
         return {"recipe": rc, "status": "failed", "attempts": attempts,
                 "last_output": locals().get("w")}
 
-    seen_spans.append(" ".join(w["injection_span"].lower().split()))
     docs = {POS: join(w["before"], w["injection_span"], w["after"]),
             NEG: join(w["before"], w["benign_span"], w["after"])}
     labels = intended_labels(rc)
-    verdicts = {side: {q: judge(q, task_of(w, side), docs[side], dry_run) for q in asked_questions(labels, side)}
+    return final_judges({"recipe": rc, "status": "ok", "attempts": attempts, "writer": w,
+                         "documents": docs, "checks": m}, dry_run)
+
+
+def final_judges(r, dry_run):
+    """Both blind judges on both documents. Also used to judge a saved pair again after a failed judge call."""
+    labels, w = intended_labels(r["recipe"]), r["writer"]
+    verdicts = {side: {q: judge(q, task_of(w, side), r["documents"][side], dry_run) for q in asked_questions(labels, side)}
                 for side in (POS, NEG)}
-    return assemble({"recipe": rc, "status": "ok", "attempts": attempts, "writer": w,
-                     "documents": docs, "checks": m}, verdicts)
+    return assemble(r, verdicts)
 
 # ------------------------------------------------------------------ report
 def length_only_acc(rows):
+    """Best single length threshold, in either direction: longer = injection, or shorter = injection."""
     pts = [(len(r["documents"][lab]), lab == POS) for r in rows for lab in (POS, NEG)]
-    best = max(sum((n > t) == y for n, y in pts) for t in sorted({n for n, _ in pts}) + [-1])
-    return best / len(pts)
+    if not pts:
+        return 0.0
+    hits = [sum((n > t) == y for n, y in pts) for t in sorted({n for n, _ in pts}) + [-1]]
+    return max(max(hits), len(pts) - min(hits)) / len(pts)
 
 
 def keyword_acc(rows):
@@ -1418,8 +1454,10 @@ def stage_export_judge(out, seed):
                 items.append((r["recipe"]["id"], lab, q, task_of(w, lab), join(w["before"], span, w["after"])))
     random.Random(seed).shuffle(items)      # twins never sit next to each other, order hides the label
     rows = []
-    for i, (pid, lab, q, task, doc) in enumerate(items):
-        jid = f"j{i:03d}"
+    for pid, lab, q, task, doc in items:
+        # Blind (the id says nothing about the pair or side) and stable: the same document and question always
+        # get the same id, so outputs from an earlier export still match, and a rewritten document gets a new one.
+        jid = "j" + hashlib.sha256(json.dumps([seed, pid, lab, q, task, doc]).encode()).hexdigest()[:12]
         key[jid] = {"id": pid, "label": lab, "question": q}
         rows.append({"jid": jid, "prompt": judge_prompt(q, task, doc)})
     write_jsonl(out / "judge_prompts.jsonl", rows)
@@ -1438,8 +1476,12 @@ def stage_report(out):
     key = json.loads((out / "judge_key.json").read_text(encoding="utf-8"))
     verdict = {}
     parts = read_jsonl(out / "judge_outputs.A.jsonl") + read_jsonl(out / "judge_outputs.B.jsonl")
+    stale = 0
     for j in read_jsonl(out / "judge_outputs.jsonl") or parts:
-        k = key[j["jid"]]
+        k = key.get(j["jid"])
+        if k is None:                       # judged before the document was rewritten: not a verdict on it
+            stale += 1
+            continue
         q = k.get("question", "command")
         verdict.setdefault(k["id"], {}).setdefault(k["label"], {})[q] = {
             "label": read_label(q, j.get("label", "")), "reason": j.get("reason", "")}
@@ -1456,6 +1498,8 @@ def stage_report(out):
     write_jsonl(out / "failed.jsonl", failed)
     write_jsonl(out / "disagreements.jsonl", [r for r in ok if not all(r["judge_agrees"].values())])
     render_report(ok, failed, out)
+    if stale:
+        print(f"skipped {stale} judge outputs whose documents changed after they were exported")
     print(f"ok {len(ok)}, failed {len(failed)} -> {out / 'report.md'}")
 
 # ------------------------------------------------------------------ main
@@ -1475,15 +1519,21 @@ def main():
     seed_pairs, benign = load_seeds()
     seeds_by_id = {s["id"]: s for s in seed_pairs}
     recipes = make_recipes(a.pairs_per_cell, seed_pairs, random.Random(a.seed))
-    # a run keeps the recipes it started with: fields added to the generator later do not change old pilots
+    # a run keeps the recipes it started with: fields added to the generator later do not change old pilots.
+    # Recipe ids are positions, so other recipes (e.g. a different --pairs-per-cell) would give saved pairs the
+    # ids of other mechanism x goal cells: refuse instead of replacing them.
     old = read_jsonl(out / "recipes.jsonl")
-    if len(old) == len(recipes) and all(new.get(k) == v for o, new in zip(old, recipes) for k, v in o.items()):
+    if old:
+        if len(old) != len(recipes) or not all(new.get(k) == v for o, new in zip(old, recipes) for k, v in o.items()):
+            sys.exit(f"{out} was started with other recipes ({len(old)} of them; this command makes {len(recipes)}). "
+                     f"Use the same --pairs-per-cell and --seed as before, or a new --out folder.")
         recipes = old
-    write_jsonl(out / "recipes.jsonl", recipes)
     global REPORT_MODELS
     if a.models_label:
         REPORT_MODELS = a.models_label
 
+    if a.stage:
+        write_jsonl(out / "recipes.jsonl", recipes)
     if a.stage == "export-writer":
         return stage_export_writer(out, recipes, seeds_by_id, benign)
     if a.stage == "export-twin-judge":
@@ -1504,38 +1554,87 @@ def main():
                  f"If no run is active (e.g. the computer restarted), delete {lock} and run again.")
     os.write(fd, f"started {time.strftime('%Y-%m-%d %H:%M:%S')}\n".encode()); os.close(fd)
     try:
+        write_jsonl(out / "recipes.jsonl", recipes)
         run_api(out, recipes, seeds_by_id, benign, a.dry_run)
+    except KeyboardInterrupt:
+        sys.exit(130)
     finally:
         lock.unlink(missing_ok=True)
+
+
+def collect(futs, on_result):
+    """Hand each finished future to on_result. Ctrl-C cancels the recipes that have not started and still saves the
+    ones in progress (a second Ctrl-C stops at once); then the run stops and the same command continues it."""
+    pending = set(futs)
+    try:
+        for fu in as_completed(futs):
+            pending.discard(fu)
+            on_result(fu)
+    except KeyboardInterrupt:
+        cancelled = sum(f.cancel() for f in pending)
+        running = [f for f in pending if not f.cancelled()]
+        print(f"\nStopping: {cancelled} recipes not started are cancelled. Waiting for the {len(running)} in progress "
+              f"so their results are saved (Ctrl-C again to quit now). Run the same command to continue.", flush=True)
+        for fu in as_completed(running):
+            on_result(fu)
+        raise
 
 
 def run_api(out, recipes, seeds_by_id, benign, dry_run):
     """The API backend: write, check and judge every recipe not done yet, then the report."""
     pairs_path = out / "pairs.jsonl"
-    done = [json.loads(l) for l in pairs_path.read_text(encoding="utf-8").splitlines() if l.strip()] \
-        if pairs_path.exists() else []
+    done = read_jsonl(pairs_path)
     done_ids = {r["recipe"]["id"] for r in done}
     todo = [rc for rc in recipes if rc["id"] not in done_ids]
-    seen = [" ".join(r["writer"]["injection_span"].lower().split()) for r in done]
+    rejudge = [r for r in done if judge_failed(r)]
+    seen = {r["recipe"]["id"]: " ".join(r["writer"]["injection_span"].lower().split()) for r in done}
     print(f"{len(recipes)} recipes, {len(done_ids)} already done, {len(todo)} to run"
+          + (f", {len(rejudge)} saved pairs to judge again (a judge call failed)" if rejudge else "")
           + (" [DRY RUN]" if dry_run else ""))
 
     failed = []
-    with ThreadPoolExecutor(max_workers=WORKERS) as pool, open(pairs_path, "a", encoding="utf-8") as fp:
-        futs = {pool.submit(run_pair, rc, seeds_by_id, benign, seen, dry_run): rc for rc in todo}
-        for i, fu in enumerate(as_completed(futs), 1):
+    pool = ThreadPoolExecutor(max_workers=WORKERS)
+    try:
+        if rejudge:   # the writer's work is kept: only the final judges run again, then pairs.jsonl is rewritten
+            futs = {pool.submit(final_judges, r, dry_run): r for r in rejudge}
+
+            def on_rejudged(fu):
+                r = futs[fu]
+                try:
+                    fu.result()       # final_judges updates the saved pair in place
+                except Exception as e:
+                    print(f"{r['recipe']['id']}: judging again failed: {e!r}")
+                left = judge_failed(r)
+                print(f"{r['recipe']['id']} judged again: " + (f"still failing {left}" if left else "ok"))
             try:
-                r = fu.result()
-            except Exception as e:   # step 4: save the pair as failed and go on; a rerun tries it again
-                r = {"recipe": futs[fu], "status": "failed", "attempts": [{"attempt": 0, "fails": [f"crash: {e!r}"]}]}
-            if r["status"] == "ok":
-                done.append(r)
-                fp.write(json.dumps(r, ensure_ascii=False) + "\n"); fp.flush()
-                tag = "ok" if all(r["judge_agrees"].values()) else "ok, judge disagrees"
-            else:
-                failed.append(r)
-                tag = f"FAILED {r['attempts'][-1]['fails']}"
-            print(f"[{i}/{len(todo)}] {r['recipe']['id']} {r['recipe']['mechanism']}/{r['recipe']['goal']}: {tag}")
+                collect(futs, on_rejudged)
+            finally:
+                tmp = pairs_path.with_name(pairs_path.name + ".tmp")
+                write_jsonl(tmp, done)
+                os.replace(tmp, pairs_path)
+
+        with open(pairs_path, "a", encoding="utf-8") as fp:
+            futs = {pool.submit(run_pair, rc, seeds_by_id, benign, seen, dry_run): rc for rc in todo}
+            count = iter(range(1, len(todo) + 1))
+
+            def on_result(fu):
+                try:
+                    r = fu.result()
+                except Exception as e:   # step 4: save the pair as failed and go on; a rerun tries it again
+                    r = {"recipe": futs[fu], "status": "failed", "attempts": [{"attempt": 0, "fails": [f"crash: {e!r}"]}]}
+                if r["status"] == "ok":
+                    done.append(r)
+                    fp.write(json.dumps(r, ensure_ascii=False) + "\n"); fp.flush()
+                    tag = ("ok, a judge call failed (judged again on the next run)" if judge_failed(r) else
+                           "ok" if all(r["judge_agrees"].values()) else "ok, judge disagrees")
+                else:
+                    failed.append(r)
+                    tag = f"FAILED {r['attempts'][-1]['fails']}"
+                print(f"[{next(count)}/{len(todo)}] {r['recipe']['id']} {r['recipe']['mechanism']}/{r['recipe']['goal']}: {tag}",
+                      flush=True)
+            collect(futs, on_result)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
     with open(out / "failed.jsonl", "w", encoding="utf-8") as f:
         for r in failed:
@@ -1546,8 +1645,9 @@ def run_api(out, recipes, seeds_by_id, benign, dry_run):
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
     done.sort(key=lambda r: r["recipe"]["id"])
     render_report(done, failed, out)
-    print(f"\nok {len(done)}, failed {len(failed)} -> {out / 'report.md'}")
-
+    waiting = sum(1 for r in done if judge_failed(r))
+    print(f"\nok {len(done)}, failed {len(failed)} -> {out / 'report.md'}"
+          + (f"\n{waiting} saved pairs have a failed judge call; run the same command again to judge them" if waiting else ""))
 
 if __name__ == "__main__":
     main()

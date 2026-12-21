@@ -47,8 +47,16 @@ You need Docker, Python 3.9 or newer (no packages to install), and your own Bob 
 (4 calls in parallel) 34 were usable and it took about 15 minutes. By that rate, 1,000 requests give roughly 530 pairs
 in about 4 hours. This is a rough estimate: smaller runs gave between 13% and 69% while the rules were still changing.
 
-**If a run stops,** start the same command again: finished pairs are kept. Only one run may use a folder at a time. If
-you are told that `.run.lock` exists although nothing is running, delete that file and start again.
+**If a run stops,** start the same command again: finished pairs are kept. Use the same `--pairs-per-cell` and
+`--seed`; to make more pairs, use a new `--out` folder. Only one run may use a folder at a time. If you are told that
+`.run.lock` exists although nothing is running, delete that file and start again.
+
+**To stop a run,** press Ctrl-C once: pairs not started yet are cancelled, and the ones in progress finish and are
+saved. A second Ctrl-C quits at once and loses those.
+
+**If a judge call fails** (the model is unreachable, or the reply names no label), the pair is saved and flagged.
+The next run of the same command judges it again, without rewriting it. Until then the build leaves it out as
+`judge error`, apart from real `judge disagrees` cases.
 
 ## What you get
 

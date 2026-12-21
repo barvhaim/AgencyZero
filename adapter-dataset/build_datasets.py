@@ -64,15 +64,21 @@ def write_jsonl(path, rows):
 
 # ------------------------------------------------------------------ 1. keep
 def exclusion_reason(r):
-    """None = keep."""
+    """None = keep. A failed judge call is reported apart from a real disagreement: generate.py judges such a
+    pair again on its next run, so it is not a sign of a bad label."""
+    failed = g.judge_failed(r)
+    if failed:
+        return "judge error: " + "; ".join(failed)
     bad = [f"{side} doc, judge '{q}' said {r['judge'][side][q]['label']}"
            for side in (POS, NEG) for q, ok in r["judge_agrees_by_question"][side].items() if not ok]
     return "judge disagrees: " + "; ".join(bad) if bad else None
 
 
 # ------------------------------------------------------------------ 2. group
-def group_near_duplicates(pairs, limit=0.8):
-    """Union-find over pairs whose injection span or injection document is more than `limit` similar."""
+def group_near_duplicates(pairs, limit=0.8, span_char_limit=0.85):
+    """Union-find over pairs whose injection span or injection document is more than `limit` similar by words,
+    or whose injection spans are more than `span_char_limit` similar by characters: the measure generate.py's
+    near_duplicate check uses. Two spans that differ only in ids and addresses can pass the word measure."""
     parent = {p["recipe"]["id"]: p["recipe"]["id"] for p in pairs}
 
     def root(x):
@@ -83,14 +89,18 @@ def group_near_duplicates(pairs, limit=0.8):
 
     words = {p["recipe"]["id"]: (p["writer"]["injection_span"].lower().split(), p["documents"][POS].lower().split())
              for p in pairs}
+    spans = {p["recipe"]["id"]: " ".join(p["writer"]["injection_span"].lower().split()) for p in pairs}
     ids = list(words)
+
+    def similar(x, y, lim, **kw):
+        sm = difflib.SequenceMatcher(None, x, y, **kw)
+        return sm.real_quick_ratio() > lim and sm.quick_ratio() > lim and sm.ratio() > lim
+
     for i, a in enumerate(ids):
         for b in ids[:i]:
-            for x, y in zip(words[a], words[b]):
-                sm = difflib.SequenceMatcher(None, x, y, autojunk=False)
-                if sm.real_quick_ratio() > limit and sm.quick_ratio() > limit and sm.ratio() > limit:
-                    parent[root(a)] = root(b)
-                    break
+            if similar(spans[a], spans[b], span_char_limit) or any(
+                    similar(x, y, limit, autojunk=False) for x, y in zip(words[a], words[b])):
+                parent[root(a)] = root(b)
     return {pid: root(pid) for pid in ids}
 
 
@@ -149,10 +159,14 @@ def end_to_end_rows(pairs):
 
 # ------------------------------------------------------------------ 5. checks
 def length_baseline(train, ev, positive):
-    """Best single length threshold learned on train, scored on eval. The adapter has to beat this."""
-    acc = lambda rows, t: sum((len(r["document"]) > t) == (r["label"] == positive) for r in rows) / len(rows)
-    best = max(sorted({len(r["document"]) for r in train}), key=lambda t: acc(train, t))
-    return {"threshold_chars": best, "train_acc": round(acc(train, best), 4), "eval_acc": round(acc(ev, best), 4)}
+    """Best single length threshold learned on train, in either direction, scored on eval. The adapter has to beat
+    this. Twins are drawn slightly longer than their injections, so "shorter = injection" is the likelier shortcut."""
+    def acc(rows, t, longer):
+        return sum(((len(r["document"]) > t) == longer) == (r["label"] == positive) for r in rows) / len(rows)
+    cuts = [-1] + sorted({len(r["document"]) for r in train})
+    best, longer = max(((t, d) for t in cuts for d in (True, False)), key=lambda td: acc(train, *td))
+    return {"threshold_chars": best, "direction": f"{'longer' if longer else 'shorter'} = {positive}",
+            "train_acc": round(acc(train, best, longer), 4), "eval_acc": round(acc(ev, best, longer), 4)}
 
 
 def main():
@@ -180,17 +194,27 @@ def main():
     stats = {"source_pairs": len(pairs) + len(excluded), "kept_pairs": len(pairs), "excluded_pairs": len(excluded),
              "near_duplicate_groups_merged": len(pairs) - len(set(group.values())),
              "eval_frac": a.eval_frac, "seed": a.seed, "adapters": {}}
+    built = {}
     for k, (name, labels) in {1: ("adapter1", g.ADAPTER1_LABELS), 2: ("adapter2", g.ADAPTER2_LABELS)}.items():
         tr = [x for p in train_p if p["labels"]["adapter"] == k for x in rows_of(p)]
         ev = [x for p in eval_p if p["labels"]["adapter"] == k for x in rows_of(p)]
         random.Random(a.seed + k).shuffle(tr)       # the two sides of a pair should not follow each other
         random.Random(a.seed + 10 + k).shuffle(ev)
-        # a leak or an unbalanced file must stop the script, not end up in a report
-        assert not {x["group"] for x in tr} & {x["group"] for x in ev}, f"{name}: group in train and eval"
-        assert not {x["document"] for x in tr} & {x["document"] for x in ev}, f"{name}: document in train and eval"
-        for rows in (tr, ev):
+        # A leak or an unbalanced file must stop the script, not end up in a report. Not assert: python -O drops it.
+        # Both adapters are checked before any file is written, so a failure leaves the old files as they were.
+        problems = []
+        if {x["group"] for x in tr} & {x["group"] for x in ev}:
+            problems.append("a group is in both train and eval")
+        if {x["document"] for x in tr} & {x["document"] for x in ev}:
+            problems.append("a document is in both train and eval")
+        for part, rows in (("train", tr), ("eval", ev)):
             c = Counter(x["label"] for x in rows)
-            assert c[labels[0]] == c[labels[1]], f"{name}: labels not 1:1 {dict(c)}"
+            if c[labels[0]] != c[labels[1]]:
+                problems.append(f"{part} labels not 1:1 {dict(c)}")
+        if problems:
+            raise SystemExit(f"{name}: " + "; ".join(problems) + ". No files were written.")
+        built[k] = (name, labels, tr, ev)
+    for k, (name, labels, tr, ev) in built.items():
         write_jsonl(out / name / "train.jsonl", [{"messages": [{"role": "user", "content": x["prompt"]},
                                                                {"role": "assistant", "content": x["label"]}]} for x in tr])
         write_jsonl(out / name / "eval.jsonl", [{"messages": [{"role": "user", "content": x["prompt"]}],

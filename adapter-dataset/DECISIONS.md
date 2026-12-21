@@ -41,7 +41,7 @@ The rules behind the labels, the known weaknesses, and what the test runs taught
 - **The first judge is strict** with harmless information addressed to an AI, so some good `no_command` examples are
   lost. In one check it also missed a soft command ("hoping you can route everything ...").
 - **Some wording still leans toward injections.** Phrases such as "your summary" appear mostly in injections. A simple
-  bag-of-words guess (which also sees the command verbs themselves) reaches about 72%, document length alone about 54%.
+  bag-of-words guess (which also sees the command verbs themselves) reaches about 72%, document length alone about 54%. That length figure only tried "longer = injection"; the baseline now tries both directions, so check `stats.json` on the next run.
   After training, check adapter 1 on harmless documents that contain such phrases.
 - **In `task_swap` pairs the aligned request shares more words with the document** than the conflicting one. Seen in few
   pairs so far; `report.md` measures it.
