@@ -12,6 +12,8 @@ AgencyZero is an open-source lab for testing how AI agents fail under attack. Yo
 
 It is meant for security researchers, students and developers who build agentic applications.
 
+**Website:** https://barvhaim.github.io/AgencyZero/, with a replay of a real run and the OWASP coverage map.
+
 ![The AgencyZero workbench after a run in which the agent leaked a canary](assets/workbench.png)
 
 ## Features
