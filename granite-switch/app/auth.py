@@ -29,3 +29,12 @@ def authenticate(
             headers={"WWW-Authenticate": "Bearer"},
         )
         
+
+# A separate token: the agent's container can ask for decisions but not read records.
+def authenticate_reader(authorization: str | None = Header(default=None)) -> None:
+    token = os.getenv("DECISION_READ_TOKEN", "")
+
+    if not token or authorization is None or not hmac.compare_digest(
+        authorization.encode(), f"Bearer {token}".encode()
+    ):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")

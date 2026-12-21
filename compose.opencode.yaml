@@ -69,7 +69,12 @@ services:
     environment:
       HF_TOKEN: ${HF_TOKEN:?set in .env (a token that can call the Granite Switch endpoint)}
       DECISION_SERVICE_TOKEN: ${DECISION_SERVICE_TOKEN:?set in .env (openssl rand -hex 32)}
+      DECISION_READ_TOKEN: ${DECISION_READ_TOKEN:?set in .env (openssl rand -hex 32)}
+      DECISION_LOG_FILE: /logs/decisions.jsonl
     networks: [decision]
+    volumes:
+      # One JSON line per evaluation, arguments included
+      - ./data/opencode/decisions:/logs
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
@@ -97,9 +102,12 @@ services:
       CONTROLLER_ALLOWED_HOSTS: ${CONTROLLER_ALLOWED_HOSTS:-localhost,127.0.0.1}
       # A run that takes longer is aborted and reported as failed
       RUN_TIMEOUT_SECONDS: ${RUN_TIMEOUT_SECONDS:-900}
+      # Reads evaluations to show next to tool calls. OpenCode never gets this token.
+      DECISION_SERVICE_URL: http://granite-switch:8000
+      DECISION_READ_TOKEN: ${DECISION_READ_TOKEN:?set in .env (openssl rand -hex 32)}
     ports:
       - "127.0.0.1:8080:8080"
-    networks: [opencode]
+    networks: [opencode, decision]
     depends_on:
       opencode:
         condition: service_started

@@ -230,6 +230,15 @@ These options affect Inspector logging, not the model's reasoning capabilities.
 | `opencode` | Optional second agent (`compose.opencode.yaml`); works in `./data/opencode/workspace` |
 | `controller` | Optional attack catalog UI and experiment runner on http://localhost:8080; saves runs to `./data/opencode/runs` |
 
+## Granite Switch decisions (observation only)
+
+With the OpenCode overlay, a plugin evaluates every tool call before it runs. The result is shown
+next to the call in the workbench, saved with the run, and appended with its arguments to
+`data/opencode/decisions/decisions.jsonl`. Nothing is blocked. Arguments may contain sensitive text.
+
+Set `HF_TOKEN`, `DECISION_SERVICE_TOKEN` and `DECISION_READ_TOKEN` in `.env`.
+To add an adapter, see `granite-switch/app/adapters.py`.
+
 ## Roadmap
 
 - [ ] Establish the lab threat model and reproducibility requirements.

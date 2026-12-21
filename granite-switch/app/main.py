@@ -10,9 +10,9 @@ from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .auth import authenticate
-from .callback import publish_decision
-from .decision import evaluate_decision
+from . import records
+from .adapters import ADAPTERS
+from .auth import authenticate, authenticate_reader
 
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -77,11 +77,14 @@ class DecisionRequest(BaseModel):
     call_id: str = Field(min_length=1, max_length=256)
     tool: str = Field(min_length=1, max_length=128)
     state: str = Field(min_length=1, max_length=64_000)
+    args: str = Field(default="", max_length=16_000)
+    adapter: str = Field(default="decision", max_length=64)
 
 
 class DecisionResponse(BaseModel):
-    option: str
-    probability: float
+    adapter: str
+    verdict: str
+    scores: dict[str, float]
 
 
 @asynccontextmanager
@@ -127,65 +130,53 @@ async def health():
     return {"status": "ok"}
 
 
+@app.get("/records", dependencies=[Depends(authenticate_reader)])
+async def list_records():
+    return list(records.RECORDS)
+
+
 @app.post(
     "/decision",
-    response_model=list[DecisionResponse],
+    response_model=DecisionResponse,
     dependencies=[Depends(authenticate)],
 )
 async def decision(request: DecisionRequest):
+    evaluate = ADAPTERS.get(request.adapter)
+
+    if evaluate is None:
+        raise HTTPException(status_code=404, detail="Unknown adapter")
+
     await enforce_rate_limit()
 
+    record = {
+        **request.model_dump(exclude={"state"}),
+        "time": time.time(),
+        "status": "pending",
+    }
+    records.RECORDS.append(record)
     acquired = False
 
     try:
-        await asyncio.wait_for(
-            inference_semaphore.acquire(),
-            timeout=10,
-        )
+        await asyncio.wait_for(inference_semaphore.acquire(), timeout=10)
         acquired = True
-
-        logger.info(
-            "Evaluating tool %s for session %s",
-            request.tool,
-            request.session_id,
-        )
-
-        decisions = await evaluate_decision(request.state)
+        record.update(await evaluate(request.state), status="ok")
 
     except asyncio.TimeoutError:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Inference capacity is currently full",
-        ) from None
+        record.update(status="error", error="Inference capacity is currently full")
+        raise HTTPException(status_code=503, detail=record["error"]) from None
 
-    except RuntimeError:
-        logger.exception("Granite inference failed")
-
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Granite inference failed",
-        ) from None
+    except RuntimeError as error:
+        record.update(status="error", error=str(error))
+        raise HTTPException(status_code=502, detail="Granite inference failed") from None
 
     finally:
         if acquired:
             inference_semaphore.release()
 
-    logger.info(
-        "Decision for call %s: %s",
-        request.call_id,
-        ", ".join(f"{d['option']}={d['probability']:.4f}" for d in decisions),
-    )
+        if record["status"] == "pending":
+            record.update(status="error", error="Evaluation did not finish")
 
-    # Do not hold an inference slot while publishing the callback.
-    try:
-        await publish_decision(
-            session_id=request.session_id,
-            call_id=request.call_id,
-            tool=request.tool,
-            decisions=decisions,
-        )
-    except Exception:
-        # A callback must never invalidate a successful inference.
-        logger.exception("Unexpected controller callback failure")
+        record["seconds"] = round(time.time() - record["time"], 2)
+        records.save(record)
 
-    return decisions
+    return record

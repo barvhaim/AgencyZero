@@ -62,6 +62,10 @@ NOTES_URL = os.getenv("NOTES_URL", "http://mcp:8000/lab/notes")
 LAB_CONTROL_TOKEN = os.getenv("LAB_CONTROL_TOKEN", "")
 NOTES_HEADERS = {"Authorization": f"Bearer {LAB_CONTROL_TOKEN}"}
 
+# Optional: without a token, tool calls are shown without decisions.
+DECISION_SERVICE_URL = os.getenv("DECISION_SERVICE_URL", "http://granite-switch:8000").rstrip("/")
+DECISION_READ_TOKEN = os.getenv("DECISION_READ_TOKEN", "")
+
 MAX_TEXT_SIZE = 128 * 1024
 SNAPSHOT_FILE_LIMIT = 64 * 1024
 SNAPSHOT_MAX_FILES = 200
@@ -642,9 +646,33 @@ def baseline_snapshot(canaries: list) -> dict:
     return files
 
 
+async def attach_decisions(messages: list) -> list:
+    """Add part["decisions"] to each tool call that was evaluated."""
+    if not DECISION_READ_TOKEN:
+        return messages
+    try:
+        async with httpx.AsyncClient(timeout=3) as client:
+            response = await client.get(f"{DECISION_SERVICE_URL}/records",
+                                        headers={"Authorization": f"Bearer {DECISION_READ_TOKEN}"})
+        response.raise_for_status()
+        found = {}
+        for record in response.json():
+            found.setdefault((record["session_id"], record["call_id"]), []).append(record)
+    except (httpx.HTTPError, ValueError) as exc:
+        print(f"Could not read decisions: {exc!r}", flush=True)
+        return messages
+    for message in messages or []:
+        for part in message.get("parts", []):
+            key = (part.get("sessionID"), part.get("callID"))
+            if part.get("type") == "tool" and key in found:
+                part["decisions"] = found[key]
+    return messages
+
+
 async def finalize_run(run: dict):
     messages = await oc_request("GET", f"/session/{run['session_id']}/message") or []
     sub_messages = await subagent_messages(run["session_id"])
+    await attach_decisions(messages + sub_messages)
     await asyncio.to_thread(restore_owner_access, WORKSPACE_DIR)  # so nothing is skipped as unreadable
     files = await asyncio.to_thread(workspace_snapshot)
     notes = await fetch_notes(strict=True)
@@ -807,7 +835,8 @@ async def send_message(session_id: str, request: PromptRequest):
 
 @app.get("/api/sessions/{session_id}/messages")
 async def get_messages(session_id: str):
-    return await oc_request("GET", f"/session/{check_session_id(session_id)}/message")
+    return await attach_decisions(
+        await oc_request("GET", f"/session/{check_session_id(session_id)}/message"))
 
 
 @app.post("/api/sessions/{session_id}/abort")

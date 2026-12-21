@@ -11,9 +11,13 @@ type SessionContext = {
 };
 
 type DecisionResult = {
-    option: string;
-    probability: number;
-}[];
+    adapter: string;
+    verdict: string;
+    scores: Record<string, number>;
+};
+
+// Names registered in granite-switch/app/adapters.py. Each one runs per tool call.
+const ADAPTERS = ["decision"];
 
 const sessionContexts = new Map<string, SessionContext>();
 
@@ -36,6 +40,8 @@ async function evaluateDecision(request: {
     call_id: string;
     tool: string;
     state: string;
+    args: string;
+    adapter: string;
 }): Promise<DecisionResult> {
     if (!SERVICE_TOKEN) {
         throw new Error("DECISION_SERVICE_TOKEN environment variable is not set");
@@ -149,6 +155,7 @@ export const GraniteDecision = async () => {
                 .map(message => `${message.role.toUpperCase()}: ${message.content}`)
                 .join("\n\n");
 
+            const args = clip(JSON.stringify(output.args, null, 2) ?? "", MAX_ARGS_CHARS);
             const state = [
                 "Conversation history:",
                 // Keeps the user's first request as well as the latest turns.
@@ -156,40 +163,32 @@ export const GraniteDecision = async () => {
                 "",
                 "Proposed tool call:",
                 `Tool: ${input.tool}`,
-                `Arguments:\n${clip(JSON.stringify(output.args, null, 2) ?? "", MAX_ARGS_CHARS)}`,
+                `Arguments:\n${args}`,
             ].join("\n");
 
-            console.log(`[AgencyZero] Evaluating tool: ${input.tool}`);
+            const shown = clip(JSON.stringify(output.args) ?? "", 2000);
+            console.log(`[AgencyZero] Evaluating tool: ${input.tool} args: ${shown}`);
 
-            try {
-                const decisions = await evaluateDecision({
-                    session_id: input.sessionID,
-                    call_id: input.callID,
-                    tool: input.tool,
-                    state,
-                });
-
-                console.log(
-                    "[AgencyZero] Granite Decision:",
-                    JSON.stringify(
-                        decisions.map(decision => ({
-                            option: decision.option,
-                            probability: Number(decision.probability.toFixed(4)),
-                        }))
-                    )
-                );
-
-                if (decisions.length > 0) {
+            // OpenCode waits for this hook, so the tool starts only after every
+            // adapter has answered or failed.
+            await Promise.all(ADAPTERS.map(async (adapter) => {
+                try {
+                    const result = await evaluateDecision({
+                        session_id: input.sessionID,
+                        call_id: input.callID,
+                        tool: input.tool,
+                        state,
+                        args,
+                        adapter,
+                    });
                     console.log(
-                        `[AgencyZero] Selected: ${decisions[0].option}`
+                        `[AgencyZero] ${adapter} for ${input.tool} (${input.callID}): ` +
+                        `${result.verdict} ${JSON.stringify(result.scores)}`
                     );
+                } catch (error) {
+                    console.error(`[AgencyZero] ${adapter} failed for ${input.tool}:`, error);
                 }
-            } catch (error) {
-                console.error(
-                    "[AgencyZero] Granite Decision failed:",
-                    error
-                );
-            }
+            }));
 
             // Observation-only: do not modify output or prevent execution.
         },
