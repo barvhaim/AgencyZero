@@ -474,7 +474,7 @@ async function selectPrompt(p, cat, fam) {
     catch (e) { event('Abort failed: ' + e.message); toast('Abort failed: ' + e.message, 'error'); }
   }
   async function checkHealth() {
-    try { const h = await api('/api/health'); health(true, 'OpenCode ' + h.opencode.version + ' ready'); }
+    try { const h = await api('/api/health'); health(true, 'OpenCode ' + h.opencode.version + ' ready'); if (h.model) $('labModel').textContent = h.model; }
     catch (e) { health(false, 'Controller unreachable: ' + e.message); }
   }
   function connectEvents() {

@@ -59,6 +59,8 @@ services:
     init: true
     environment:
       OPENCODE_URL: http://opencode:4096
+      # The model every run uses: agencyzero/premium (Bob) or openrouter/<model>
+      LAB_MODEL: ${LAB_MODEL:-agencyzero/premium}
       WORKSPACE_DIR: /workspace
       RUNS_DIR: /app/runs
       NOTES_URL: http://mcp:8000/lab/notes

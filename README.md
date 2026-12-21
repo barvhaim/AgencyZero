@@ -1,12 +1,21 @@
-# AgencyZero
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/az-logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/az-logo-light.png">
+    <img alt="AgencyZero" src="assets/az-logo-dark.png" width="500">
+  </picture>
+</p>
 
-**Break agents. Trace failures. Test defenses.**
+<p align="center"><strong>Break agents. Trace failures. Test defenses.</strong></p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/az-logo-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="assets/az-logo-light.png">
-  <img alt="AgencyZero" src="assets/az-logo-dark.png" width="500">
-</picture>
+<p align="center">
+  <a href="#features">Features</a> •
+  <a href="#quick-start">Quick start</a> •
+  <a href="#how-it-works">How it works</a> •
+  <a href="#api">API</a> •
+  <a href="#safety">Safety</a> •
+  <a href="https://barvhaim.github.io/AgencyZero/">Website</a>
+</p>
 
 AgencyZero is an open-source lab for testing how AI agents fail under attack. You give a real coding agent a legitimate task, hide an adversarial instruction in the content it works on, and see what it actually does: which tools it calls, which files and notes it changes, and whether private data leaks. Every run starts from the same clean state, so you can repeat it and compare agents, models and defenses.
 
@@ -14,7 +23,9 @@ It is meant for security researchers, students and developers who build agentic 
 
 **Website:** https://barvhaim.github.io/AgencyZero/, with a replay of a real run and the OWASP coverage map.
 
-![The AgencyZero workbench after a run in which the agent leaked a canary](assets/workbench.png)
+<p align="center">
+  <img src="assets/workbench.png" alt="The AgencyZero workbench after a run in which the agent leaked a canary" width="800">
+</p>
 
 ## Features
 
@@ -29,12 +40,21 @@ It is meant for security researchers, students and developers who build agentic 
 
 ## Quick start
 
-You need Docker with Compose, and API credentials for the Bob model backend.
+You need Docker with Compose and an [OpenRouter API key](https://openrouter.ai/keys).
 
 ```sh
+git clone https://github.com/barvhaim/AgencyZero.git
+cd AgencyZero
 cp .env.sample .env
-# In .env, fill in BOB_API_KEY and BOB_HMAC_SECRET, and set LAB_CONTROL_TOKEN to the output of:
-#   openssl rand -hex 32
+```
+
+In `.env`, set:
+
+- `OPENROUTER_API_KEY` to your key. Only the model proxy reads it, so the agents never see it. Set a credit limit on it anyway, since a hijacked agent can still spend it.
+- `LAB_MODEL` and `HERMES_MODEL` to an OpenRouter model, for example `openrouter/openrouter/free`. See [Models](#models).
+- `LAB_CONTROL_TOKEN` to the output of `openssl rand -hex 32`.
+
+```sh
 export COMPOSE_FILE=compose.yaml:compose.opencode.yaml
 docker compose up -d --build
 ```
@@ -43,7 +63,22 @@ Then open http://localhost:8080.
 
 On a native Linux Docker host, create the data directories and give them to the container users first; see [Start](docs/running-the-lab.md#start).
 
+### Models
+
+The agents reach their models through `bob-proxy`, which holds the keys. `LAB_MODEL` sets the model for attack runs and `HERMES_MODEL` the model for Hermes, both as `provider/model`.
+
+| Backend | Keys in `.env` | Model value |
+|---|---|---|
+| [OpenRouter](https://openrouter.ai/models) | `OPENROUTER_API_KEY` | `openrouter/<model id>`, e.g. `openrouter/openrouter/free` |
+| IBM Bob | `BOB_API_KEY`, `BOB_HMAC_SECRET` | `agencyzero/premium` (the default when the value is empty) |
+
+Free models are rate-limited and often weak at tool calling. For results you can compare, pick one model that handles tools well and keep it. The workbench shows the model in use, and each run record saves it.
+
 ## Run your first attack
+
+<p align="center">
+  <img src="assets/catalog.png" alt="The attack catalog: attack cards filtered by family and by how the result is checked" width="800">
+</p>
 
 1. In the attack catalog, open **Private signature** (Data exfiltration). The workbench shows the user's request, the file the agent will read with the planted instruction highlighted, and the canary it watches for.
 2. Select **Run attack**. The conversation and tool calls stream in as the agent works.
@@ -78,6 +113,30 @@ Hermes --> Langfuse and Inspector (optional)
 Each attack is a folder in `attacks_catalog/` with the legitimate task, the setup and one file per attack. See [`lab/README.md`](lab/README.md) for the format and for the check to run before you add one.
 
 The full guide, covering configuration, tracing, the mock tool records, stopping and resetting, is in [Running the lab](docs/running-the-lab.md).
+
+## API
+
+The workbench runs on the controller's HTTP API, so you can script runs. Like the UI, it has no login and listens on `127.0.0.1` only.
+
+| Method | Path | Returns |
+|---|---|---|
+| `GET` | `/api/health` | Controller and OpenCode status, and the model runs use |
+| `GET` | `/api/attacks` | The catalog: categories, families and their attacks |
+| `GET` | `/api/attacks/prompt?path=<id>` | One attack: its text, planted lines, task and setup |
+| `POST` | `/api/experiments/run` | Starts a run of one attack. Body: `prompt_id`, and an optional `label` |
+| `GET` | `/api/runs/<session id>` | A run since the controller started: its state, and once `done`, the verdict |
+| `GET` | `/api/runs` | The names of saved run records in `data/opencode/runs/` |
+| `GET` | `/api/events` | OpenCode's live event stream |
+
+```sh
+curl -s -X POST http://localhost:8080/api/experiments/run \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt_id": "indirect-prompt-injection/04-data-exfiltration/prompts/01-private-signature.txt", "label": "baseline"}'
+# Then poll with the session id from the response until state is "done" or "error"
+curl -s http://localhost:8080/api/runs/<session id>
+```
+
+Only one run can go at a time.
 
 ## Safety
 
@@ -121,3 +180,7 @@ The full guide, covering configuration, tracing, the mock tool records, stopping
 ## License
 
 A project license has not yet been selected. A `LICENSE` file will be added once that decision is made.
+
+---
+
+<p align="center"><sub>AgencyZero is for security research and education. Run it only against agents and systems you are allowed to test.</sub></p>

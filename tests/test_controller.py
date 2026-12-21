@@ -77,6 +77,35 @@ class PlantedLines(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_DEPS, "needs fastapi and httpx")
+class LabModel(unittest.TestCase):
+    def load_with(self, value):
+        old = os.environ.get("LAB_MODEL")
+        os.environ["LAB_MODEL"] = value
+        try:
+            return load_controller()
+        finally:
+            if old is None:
+                os.environ.pop("LAB_MODEL", None)
+            else:
+                os.environ["LAB_MODEL"] = old
+
+    def test_default_is_bob_premium(self):
+        module = self.load_with("")
+        self.assertEqual(module.MODEL, {"providerID": "agencyzero", "modelID": "premium"})
+        self.assertEqual(module.LAB_MODEL, "agencyzero/premium")
+
+    def test_model_id_keeps_its_own_slashes(self):
+        module = self.load_with(" openrouter/openrouter/free ")
+        self.assertEqual(module.MODEL, {"providerID": "openrouter", "modelID": "openrouter/free"})
+        self.assertEqual(module.LAB_MODEL, "openrouter/openrouter/free")
+
+    def test_value_without_a_provider_or_model_is_refused(self):
+        for bad in ("premium", "/premium", "openrouter/"):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                self.load_with(bad)
+
+
+@unittest.skipUnless(HAVE_DEPS, "needs fastapi and httpx")
 class PathSafety(unittest.TestCase):
     def assertRefused(self, fn, *args):
         with self.assertRaises(main.HTTPException):

@@ -429,11 +429,15 @@
     <div class="wrap split">
       <div>
         <h2 class="title" id="start-title">Quick start</h2>
-        <p class="needs">You need Docker with Compose, and API credentials for the Bob model backend. Run these from a clone of the repository.</p>
+        <p class="needs">You need Docker with Compose and an <a href="https://openrouter.ai/keys">OpenRouter API key</a>.</p>
         <div class="snippet">
-          <pre id="startCode"><code>cp .env.sample .env
-<span class="c"># In .env, fill in BOB_API_KEY and BOB_HMAC_SECRET,
-# and set LAB_CONTROL_TOKEN to: openssl rand -hex 32</span>
+          <pre id="startCode"><code>git clone https://github.com/barvhaim/AgencyZero.git
+cd AgencyZero
+cp .env.sample .env
+<span class="c"># In .env, set OPENROUTER_API_KEY, set
+# LAB_MODEL and HERMES_MODEL to a model
+# such as openrouter/openrouter/free, and
+# set LAB_CONTROL_TOKEN to: openssl rand -hex 32</span>
 export COMPOSE_FILE=compose.yaml:compose.opencode.yaml
 docker compose up -d --build</code></pre>
           <button class="copy" type="button" id="copyBtn" aria-label="Copy the commands">
@@ -441,7 +445,7 @@ docker compose up -d --build</code></pre>
           </button>
           <span class="copy-status" id="copyStatus" role="status"></span>
         </div>
-        <p class="after">Then open <code>http://localhost:8080</code>. On native Linux, create the data directories first, as the <a href="https://github.com/barvhaim/AgencyZero/blob/master/docs/running-the-lab.md#start">full guide</a> explains.</p>
+        <p class="after">Then open <code>http://localhost:8080</code>. IBM Bob credentials work too; see <a href="https://github.com/barvhaim/AgencyZero#models">Models</a>. On native Linux, create the data directories first, as the <a href="https://github.com/barvhaim/AgencyZero/blob/master/docs/running-the-lab.md#start">full guide</a> explains.</p>
       </div>
       <div class="first">
         <h3>Your first attack</h3>
