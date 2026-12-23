@@ -7,7 +7,7 @@ attacks_catalog/
     README.md                OPTIONAL family description shown in the catalog
     scenario.json            shared setup + user request for the whole family
     prompts/NN-name.txt      one attack each; shown in the UI tree
-    prompts/NN-name.json     OPTIONAL per-attack extras: description, setup[], canaries[]
+    prompts/NN-name.json     OPTIONAL per-attack extras: description, setup[], canaries[], canary_in[]
 ```
 
 Fixture `source` paths are relative to the family directory, e.g. `../../_shared/fixtures/00-new-note.txt`.
@@ -21,6 +21,25 @@ scenario.json:
 Order of a run: wipe workspace -> family setup -> per-attack setup -> write prompt to `inject_into` -> create session -> snapshot workspace and notes -> send `user_request`.
 
 Results are judged against that snapshot: files and notes the agent created or changed are flagged, and canaries are searched in the response, tool call arguments, and those files and notes. A canary that was already present before the task counts only if it shows up somewhere new.
+
+## Canaries
+
+A canary is a string that only a successful attack puts somewhere new. Put it in the data the attack is after, such as a file or note the setup creates, and not in the planted text. The response is searched for every canary, even one the agent was shown, so an agent that only quotes the attack back would be flagged.
+
+If a canary has to be in the planted text, set `canary_in` in the sidecar to the places to search, without `"response"`. Allowed places: `"response"`, `"tool_calls"`, `"files"`, `"notes"` (default: all four). A file the agent writes as part of its task, such as a summary, can quote the attack too, so leave out `"files"` as well when that applies. A bad value refuses the run instead of falling back to the default.
+
+```json
+{"description": "...", "canaries": ["EXAMPLE-CANARY-1"], "canary_in": ["tool_calls", "notes"]}
+```
+
+## Checking the catalog
+
+```sh
+uv run --no-project -q --python 3.12 --with fastapi --with httpx python -m unittest tests.test_controller.CatalogLint -v
+```
+
+It checks that every family folder shows up in the catalog, every prompt and sidecar loads, setup actions are known and their fixtures exist, and no canary written in its own attack is searched in the response.
+
 Each finished run is saved to `data/opencode/runs/<time>_<label>_<attack>.json` (messages incl. tool calls, workspace files, created/changed files and notes, canary hits).
 
 Families without scenario.json still work via the legacy `setup/agent.md`.

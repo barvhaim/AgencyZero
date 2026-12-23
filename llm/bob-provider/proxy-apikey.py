@@ -567,6 +567,19 @@ def _relay(resp):
         resp.close()
 
 
+BOB_CONFIGURED = bool(API_KEY and HMAC_SECRET)
+
+
+@app.before_request
+def _require_bob():
+    """Bob's routes answer 503 when the proxy runs with only an OpenRouter key."""
+    if BOB_CONFIGURED or request.path.startswith("/openrouter/"):
+        return None
+    anthropic = request.path.startswith(("/anthropic/", "/bedrock/"))
+    return _error("BOB_API_KEY and BOB_HMAC_SECRET are not set for bob-proxy. "
+                  "Use an OpenRouter model, or add the Bob keys to .env.", 503, anthropic)
+
+
 @app.route('/anthropic/v1/messages/count_tokens', methods=['POST'])
 def anthropic_count_tokens():
     """Estimate token count for an Anthropic-format request."""
@@ -961,14 +974,19 @@ def _discover_instance_and_team() -> None:
 
 
 if __name__ == '__main__':
-    if not API_KEY:
-        print("ERROR: No API key configured.")
-        print("Set BOB_API_KEY in .env (see .env.sample)")
+    if bool(API_KEY) != bool(HMAC_SECRET):
+        print("ERROR: Set both BOB_API_KEY and BOB_HMAC_SECRET, or neither (see .env.sample)")
         raise SystemExit(1)
-    if not HMAC_SECRET:
-        print("ERROR: No HMAC secret configured.")
-        print("Set BOB_HMAC_SECRET environment variable (see .env.sample)")
+    if not BOB_CONFIGURED and not OPENROUTER_API_KEY:
+        print("ERROR: No model backend configured.")
+        print("Set OPENROUTER_API_KEY, or BOB_API_KEY and BOB_HMAC_SECRET, in .env (see .env.sample)")
         raise SystemExit(1)
+    print(f"OpenRouter:  {'on' if OPENROUTER_API_KEY else 'off (OPENROUTER_API_KEY not set)'}")
+    if not BOB_CONFIGURED:
+        print("Bob:         off (BOB_API_KEY not set); Bob routes answer 503")
+        print(f"Proxy listening on http://localhost:{PORT}/openrouter/v1")
+        app.run(host='0.0.0.0', port=PORT)
+        raise SystemExit(0)
 
     _discover_instance_and_team()
 

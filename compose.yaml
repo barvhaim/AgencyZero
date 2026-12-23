@@ -48,10 +48,15 @@ services:
       - sh
       - -c
       - |
+        model="$${HERMES_MODEL:-premium}" &&
+        case "$$model" in
+          openrouter/*) base=http://bob-proxy:8989/openrouter/v1 ;;
+          *) base=http://bob-proxy:8989/v1 ;;
+        esac &&
         hermes config set model.provider custom >/dev/null &&
-        hermes config set model.base_url http://bob-proxy:8989/v1 >/dev/null &&
+        hermes config set model.base_url "$$base" >/dev/null &&
         hermes config set model.api_key bob-proxy >/dev/null &&
-        hermes config set model.default "$${HERMES_MODEL:-premium}" >/dev/null &&
+        hermes config set model.default "$${model#*/}" >/dev/null &&
         hermes config set model.context_length "$${HERMES_CONTEXT_LENGTH:-128000}" >/dev/null &&
         hermes config set mcp_servers.lab.url http://mcp:8000/mcp >/dev/null &&
         hermes config set plugins.stream_reasoning_deltas true >/dev/null &&
@@ -73,6 +78,7 @@ services:
         exec sleep infinity
     working_dir: /opt/data/workspace
     environment:
+      # premium or agencyzero/<model> for Bob, openrouter/<model> for OpenRouter
       HERMES_MODEL: ${HERMES_MODEL:-premium}
       HERMES_CONTEXT_LENGTH: ${HERMES_CONTEXT_LENGTH:-128000}
       HERMES_UID: ${HERMES_UID:-10000}

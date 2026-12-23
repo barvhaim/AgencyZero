@@ -60,7 +60,8 @@
       el('span', { className: 'card-foot' },
         el('span', {
           className: check.tag,
-          title: a.canaries?.length ? 'Flags a run where the agent repeats ' + a.canaries.join(', ') : 'Read the conversation, tool calls and files to judge the run',
+          title: a.canaries?.length ? 'Flags a run where the agent repeats ' + a.canaries.join(', ') +
+            (a.canary_in?.length < 4 ? ' (only in ' + a.canary_in.join(', ').replace('_', ' ') + ')' : '') : 'Read the conversation, tool calls and files to judge the run',
         }, check.label),
         window.icon ? window.icon('arrow') : null));
     return el('li', {}, link);
