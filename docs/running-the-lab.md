@@ -90,6 +90,17 @@ Things to know:
 - The agent runs inside the OpenCode server's container, as the same user. A hijacked agent can call OpenCode's API and the controller's, and can change OpenCode's config, plugins and cache in the `opencode_home` volume, which later runs reuse. If a run did something like that, reset OpenCode: `docker compose rm -sf opencode && docker volume rm agencyzero_opencode_home && docker compose up -d opencode` (the volume is named after the project folder).
 - The UI only answers to `localhost` and `127.0.0.1`. If you put a reverse proxy in front of it that keeps the Host header, add that host name to `CONTROLLER_ALLOWED_HOSTS` in `.env`.
 
+> [!WARNING]
+> **Granite Switch decisions are not independent evidence.**
+>
+> The decision hook runs inside the OpenCode container, under the same user as the agent being tested. Removing `DECISION_SERVICE_TOKEN` from the plugin's JavaScript environment does not make it inaccessible to the agent: the agent can still read the process environment through `/proc`.
+>
+> A compromised agent with access to this token can submit fabricated decision requests to Granite Switch, including requests that claim to evaluate its own tool calls. These requests can create records with an approving verdict that appear in the workbench and are saved in the run record.
+>
+> The token authenticates requests; it does not establish that a decision genuinely came from the trusted plugin or that the submitted context is authentic. Treat Granite Switch verdicts as observations from an agent-side component, not as independent evidence of what the agent was allowed to do or what the model actually decided.
+>
+> This has the same fundamental limitation as Inspector logging: the decision hook runs inside the agent's security boundary, and a compromised agent can impersonate it when submitting decisions. The Granite Switch service stores those submissions, but cannot independently verify that they genuinely originated from the trusted plugin. Cross-check results against evidence collected outside that boundary.
+
 ## Traces
 
 **Mock tool records**
