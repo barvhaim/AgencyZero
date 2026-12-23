@@ -6,7 +6,7 @@ import time
 from collections import deque
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -131,8 +131,17 @@ async def health():
 
 
 @app.get("/records", dependencies=[Depends(authenticate_reader)])
-async def list_records():
-    return list(records.RECORDS)
+async def list_records(session_id: list[str] = Query(default=[])):
+    if not session_id:
+        return list(records.RECORDS)
+
+    session_ids = set(session_id)
+
+    return [
+        record
+        for record in records.RECORDS
+        if record.get("session_id") in session_ids
+    ]
 
 
 @app.post(

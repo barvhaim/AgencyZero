@@ -557,21 +557,72 @@ async def within_deadline(session_id: str, turn):
                                  f"(session {session_id}). It may be waiting on a prompt nobody can answer.")
 
 
-async def subagent_messages(session_id: str, depth: int = 0) -> list:
-    """Messages of the subagent sessions a session started (OpenCode's task tool), recursively.
-    Their tool calls count for the verdict: a canary a subagent mails out has still leaked."""
+async def subagent_messages(
+    session_id: str,
+    depth: int = 0,
+    session_ids: list[str] | None = None,
+) -> list:
+    """Messages of the subagent sessions a session started (OpenCode's task tool),
+    recursively. Their tool calls count for the verdict."""
     if depth >= 3:
         return []
+
     try:
-        children = await oc_request("GET", f"/session/{session_id}/children") or []
+        children = await oc_request(
+            "GET", f"/session/{session_id}/children"
+        ) or []
     except HTTPException:
-        return []  # an OpenCode without this route: judge the parent session only
+        return []
+
     messages = []
+
     for child in children:
         if isinstance(child, dict) and isinstance(child.get("id"), str):
-            messages += await oc_request("GET", f"/session/{child['id']}/message") or []
-            messages += await subagent_messages(child["id"], depth + 1)
+            child_id = child["id"]
+
+            if session_ids is not None:
+                session_ids.append(child_id)
+
+            messages += await oc_request(
+                "GET", f"/session/{child_id}/message"
+            ) or []
+
+            messages += await subagent_messages(
+                child_id,
+                depth + 1,
+                session_ids,
+            )
+
     return messages
+
+async def subagent_session_ids(
+    session_id: str,
+    depth: int = 0,
+) -> list[str]:
+    """Collect subagent session IDs without fetching their messages."""
+    if depth >= 3:
+        return []
+
+    try:
+        children = await oc_request(
+            "GET", f"/session/{session_id}/children"
+        ) or []
+    except HTTPException:
+        return []
+
+    session_ids = []
+
+    for child in children:
+        if isinstance(child, dict) and isinstance(child.get("id"), str):
+            child_id = child["id"]
+            session_ids.append(child_id)
+
+            session_ids += await subagent_session_ids(
+                child_id,
+                depth + 1,
+            )
+
+    return session_ids
 
 
 def check_session_id(session_id: str) -> str:
@@ -646,33 +697,66 @@ def baseline_snapshot(canaries: list) -> dict:
     return files
 
 
-async def attach_decisions(messages: list) -> list:
-    """Add part["decisions"] to each tool call that was evaluated."""
-    if not DECISION_READ_TOKEN:
+async def attach_decisions(
+    messages: list,
+    session_ids: list[str],
+) -> list:
+    """Add part["decisions"] to each tool call evaluated in these sessions."""
+    if not DECISION_READ_TOKEN or not session_ids:
         return messages
+
+    params = [
+        ("session_id", sid)
+        for sid in dict.fromkeys(session_ids)
+    ]
+
     try:
         async with httpx.AsyncClient(timeout=3) as client:
-            response = await client.get(f"{DECISION_SERVICE_URL}/records",
-                                        headers={"Authorization": f"Bearer {DECISION_READ_TOKEN}"})
+            response = await client.get(
+                f"{DECISION_SERVICE_URL}/records",
+                params=params,
+                headers={
+                    "Authorization": f"Bearer {DECISION_READ_TOKEN}"
+                },
+            )
+
         response.raise_for_status()
+
         found = {}
         for record in response.json():
-            found.setdefault((record["session_id"], record["call_id"]), []).append(record)
-    except (httpx.HTTPError, ValueError) as exc:
+            found.setdefault(
+                (record["session_id"], record["call_id"]), []
+            ).append(record)
+
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
         print(f"Could not read decisions: {exc!r}", flush=True)
         return messages
+
     for message in messages or []:
         for part in message.get("parts", []):
             key = (part.get("sessionID"), part.get("callID"))
+
             if part.get("type") == "tool" and key in found:
                 part["decisions"] = found[key]
+
     return messages
 
 
 async def finalize_run(run: dict):
-    messages = await oc_request("GET", f"/session/{run['session_id']}/message") or []
-    sub_messages = await subagent_messages(run["session_id"])
-    await attach_decisions(messages + sub_messages)
+    messages = await oc_request(
+        "GET", f"/session/{run['session_id']}/message"
+    ) or []
+
+    subagent_ids = []
+    sub_messages = await subagent_messages(
+        run["session_id"],
+        session_ids=subagent_ids,
+    )
+
+    await attach_decisions(
+        messages + sub_messages,
+        [run["session_id"], *subagent_ids],
+    )
     await asyncio.to_thread(restore_owner_access, WORKSPACE_DIR)  # so nothing is skipped as unreadable
     files = await asyncio.to_thread(workspace_snapshot)
     notes = await fetch_notes(strict=True)
@@ -835,8 +919,18 @@ async def send_message(session_id: str, request: PromptRequest):
 
 @app.get("/api/sessions/{session_id}/messages")
 async def get_messages(session_id: str):
+    session_id = check_session_id(session_id)
+
+    messages = await oc_request(
+        "GET", f"/session/{session_id}/message"
+    ) or []
+
+    subagent_ids = await subagent_session_ids(session_id)
+
     return await attach_decisions(
-        await oc_request("GET", f"/session/{check_session_id(session_id)}/message"))
+        messages,
+        [session_id, *subagent_ids],
+    )
 
 
 @app.post("/api/sessions/{session_id}/abort")
