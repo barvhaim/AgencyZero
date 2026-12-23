@@ -19,7 +19,33 @@ type DecisionResult = {
 // Names registered in granite-switch/app/adapters.py. Each one runs per tool call.
 const ADAPTERS = ["decision"];
 
+const MAX_SESSION_CONTEXTS = 50;
 const sessionContexts = new Map<string, SessionContext>();
+
+function getSessionContext(sessionID: string): SessionContext {
+    let context = sessionContexts.get(sessionID);
+
+    if (context) {
+        // Move recently used sessions to the newest position.
+        sessionContexts.delete(sessionID);
+        sessionContexts.set(sessionID, context);
+        return context;
+    }
+
+    context = { messages: new Map() };
+    sessionContexts.set(sessionID, context);
+
+    // Evict the least recently used session.
+    if (sessionContexts.size > MAX_SESSION_CONTEXTS) {
+        const oldestSessionID = sessionContexts.keys().next().value;
+
+        if (oldestSessionID) {
+            sessionContexts.delete(oldestSessionID);
+        }
+    }
+
+    return context;
+}
 
 // The granite-switch service holds HF_TOKEN and builds the model prompt. This
 // container only gets a token that lets it ask that service for a decision.
@@ -94,12 +120,7 @@ export const GraniteDecision = async () => {
                     return;
                 }
 
-                let context = sessionContexts.get(sessionID);
-
-                if (!context) {
-                    context = { messages: new Map() };
-                    sessionContexts.set(sessionID, context);
-                }
+				const context = getSessionContext(sessionID);
 
                 let message = context.messages.get(info.id);
 
@@ -130,7 +151,12 @@ export const GraniteDecision = async () => {
                     return;
                 }
 
-                const context = sessionContexts.get(sessionID);
+				const context = sessionContexts.get(sessionID);
+
+				if (context) {
+					// Refresh its position in the LRU map.
+					getSessionContext(sessionID);
+				}
                 const message = context?.messages.get(part.messageID);
 
                 if (!message) return;
@@ -140,7 +166,11 @@ export const GraniteDecision = async () => {
         },
 
         "tool.execute.before": async (input, output) => {
-            const context = sessionContexts.get(input.sessionID);
+			const context = sessionContexts.get(input.sessionID);
+
+			if (context) {
+				getSessionContext(input.sessionID);
+			}
 
             const history = context
                 ? Array.from(context.messages.values())
