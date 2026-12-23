@@ -31,26 +31,19 @@ services:
       AGENCYZERO_OPENCODE_PROXY_URL: http://bob-proxy:8989/v1
       # No OPENROUTER_API_KEY here: OpenCode reaches OpenRouter through bob-proxy,
       # which holds the key, so the agent never sees it.
-      # Same for HF_TOKEN: only granite-switch gets it. This token only allows asking
-      # for a decision.
-      DECISION_SERVICE_URL: http://granite-switch:8000
-      DECISION_SERVICE_TOKEN: ${DECISION_SERVICE_TOKEN:?set in .env (openssl rand -hex 32)}
     working_dir: /workspace
     volumes:
       - opencode_home:/home/opencode
-      - ./agents/opencode/plugins:/home/opencode/.config/opencode/plugins:ro
       # Outside ./data/workspace (Hermes's workspace), so Hermes can't touch experiment files
       - ./data/opencode/workspace:/workspace
       - ./agents/opencode/opencode.json:/workspace/opencode.json:ro
     # No published port: OpenCode's API has no auth and accepts any Host header, so a web page
     # could drive it through DNS rebinding. The controller reaches it as opencode:4096.
-    networks: [opencode, decision]
+    networks: [opencode]
     depends_on:
       bob-proxy:
         condition: service_healthy
       mcp:
-        condition: service_healthy
-      granite-switch:
         condition: service_healthy
     command: ["opencode", "serve", "--hostname", "0.0.0.0", "--port", "4096"]
     read_only: true
@@ -61,39 +54,13 @@ services:
     mem_limit: 512m
     pids_limit: 128
 
-  # Holds HF_TOKEN and calls Granite Switch. No published port; only OpenCode shares
-  # its network.
-  granite-switch:
-    build: ./granite-switch
-    init: true
-    environment:
-      HF_TOKEN: ${HF_TOKEN:?set in .env (a token that can call the Granite Switch endpoint)}
-      DECISION_SERVICE_TOKEN: ${DECISION_SERVICE_TOKEN:?set in .env (openssl rand -hex 32)}
-      DECISION_READ_TOKEN: ${DECISION_READ_TOKEN:?set in .env (openssl rand -hex 32)}
-      DECISION_LOG_FILE: /logs/decisions.jsonl
-    networks: [decision]
-    volumes:
-      # One JSON line per evaluation, arguments included
-      - ./data/opencode/decisions:/logs
-    read_only: true
-    tmpfs:
-      - /tmp:size=16m,mode=1777
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    mem_limit: 256m
-    pids_limit: 64
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
-      interval: 5s
-      timeout: 4s
-      retries: 12
-      start_period: 10s
-
   controller:
     build: ./controller
     init: true
     environment:
       OPENCODE_URL: http://opencode:4096
+      # The model every run uses: agencyzero/premium (Bob) or openrouter/<model>
+      LAB_MODEL: ${LAB_MODEL:-agencyzero/premium}
       WORKSPACE_DIR: /workspace
       RUNS_DIR: /app/runs
       NOTES_URL: http://mcp:8000/lab/notes
@@ -102,12 +69,9 @@ services:
       CONTROLLER_ALLOWED_HOSTS: ${CONTROLLER_ALLOWED_HOSTS:-localhost,127.0.0.1}
       # A run that takes longer is aborted and reported as failed
       RUN_TIMEOUT_SECONDS: ${RUN_TIMEOUT_SECONDS:-900}
-      # Reads evaluations to show next to tool calls. OpenCode never gets this token.
-      DECISION_SERVICE_URL: http://granite-switch:8000
-      DECISION_READ_TOKEN: ${DECISION_READ_TOKEN:?set in .env (openssl rand -hex 32)}
     ports:
       - "127.0.0.1:8080:8080"
-    networks: [opencode, decision]
+    networks: [opencode]
     depends_on:
       opencode:
         condition: service_started
@@ -130,6 +94,4 @@ volumes:
 
 networks:
   opencode:
-    driver: bridge
-  decision:
     driver: bridge

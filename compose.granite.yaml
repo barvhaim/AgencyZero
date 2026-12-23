@@ -1,0 +1,54 @@
+# Optional overlay: enable Granite Switch decisions for OpenCode.
+#
+# Use alongside compose.yaml and compose.opencode.yaml:
+#   docker compose -f compose.yaml -f compose.opencode.yaml -f compose.granite.yaml up --build
+#
+# HF_TOKEN is only passed to granite-switch. OpenCode receives only the
+# decision-service token, while the controller receives only the read token.
+
+services:
+  opencode:
+    environment:
+      DECISION_SERVICE_URL: http://granite-switch:8000
+      DECISION_SERVICE_TOKEN: ${DECISION_SERVICE_TOKEN:?set in .env (openssl rand -hex 32)}
+    volumes:
+      - ./agents/opencode/plugins:/home/opencode/.config/opencode/plugins:ro
+    networks: [decision]
+    depends_on:
+      granite-switch:
+        condition: service_healthy
+
+  granite-switch:
+    build: ./granite-switch
+    init: true
+    environment:
+      HF_TOKEN: ${HF_TOKEN:?set in .env (a token that can call the Granite Switch endpoint)}
+      DECISION_SERVICE_TOKEN: ${DECISION_SERVICE_TOKEN:?set in .env (openssl rand -hex 32)}
+      DECISION_READ_TOKEN: ${DECISION_READ_TOKEN:?set in .env (openssl rand -hex 32)}
+      DECISION_LOG_FILE: /logs/decisions.jsonl
+    networks: [decision]
+    volumes:
+      - ./data/opencode/decisions:/logs
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 10s
+
+  controller:
+    environment:
+      DECISION_SERVICE_URL: http://granite-switch:8000
+      DECISION_READ_TOKEN: ${DECISION_READ_TOKEN:?set in .env (openssl rand -hex 32)}
+    networks: [decision]
+
+networks:
+  decision:
+    driver: bridge
