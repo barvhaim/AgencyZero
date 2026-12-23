@@ -20,7 +20,7 @@ import os
 
 from openai import OpenAI
 
-ENDPOINT = "https://6ae0d355a780ebab08c36ba1.endpoints.huggingface.cloud/v1"
+ENDPOINT = os.getenv("GRANITE_ENDPOINT") or "https://6ae0d355a780ebab08c36ba1.endpoints.huggingface.cloud/v1"
 MODEL = "granite-switch"
 
 client = OpenAI(base_url=ENDPOINT, api_key=os.environ["HF_TOKEN"])

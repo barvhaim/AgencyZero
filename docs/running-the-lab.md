@@ -90,6 +90,10 @@ Things to know:
 - The agent runs inside the OpenCode server's container, as the same user. A hijacked agent can call OpenCode's API and the controller's, and can change OpenCode's config, plugins and cache in the `opencode_home` volume, which later runs reuse. If a run did something like that, reset OpenCode: `docker compose rm -sf opencode && docker volume rm agencyzero_opencode_home && docker compose up -d opencode` (the volume is named after the project folder).
 - The UI only answers to `localhost` and `127.0.0.1`. If you put a reverse proxy in front of it that keeps the Host header, add that host name to `CONTROLLER_ALLOWED_HOSTS` in `.env`.
 
+## Granite Switch decisions (observation only)
+
+With `compose.granite.yaml`, a plugin evaluates every OpenCode tool call before it runs. The result is shown in the workbench, saved with the run, and appended with its arguments to `data/opencode/decisions/decisions.jsonl`. Nothing is blocked. Arguments may contain sensitive text.
+
 > [!WARNING]
 > **Granite Switch decisions are not independent evidence.**
 >
@@ -100,6 +104,16 @@ Things to know:
 > The token authenticates requests; it does not establish that a decision genuinely came from the trusted plugin or that the submitted context is authentic. Treat Granite Switch verdicts as observations from an agent-side component, not as independent evidence of what the agent was allowed to do or what the model actually decided.
 >
 > This has the same fundamental limitation as Inspector logging: the decision hook runs inside the agent's security boundary, and a compromised agent can impersonate it when submitting decisions. The Granite Switch service stores those submissions, but cannot independently verify that they genuinely originated from the trusted plugin. Cross-check results against evidence collected outside that boundary.
+
+Do the OpenCode setup above first. Then set `HF_TOKEN`, `DECISION_SERVICE_TOKEN` and `DECISION_READ_TOKEN` in `.env` and run:
+
+```sh
+docker compose -f compose.yaml -f compose.opencode.yaml -f compose.granite.yaml up --build
+```
+
+To use your own deployment, set `GRANITE_ENDPOINT` in `.env` to its OpenAI-compatible URL, ending in `/v1`.
+
+To add an adapter, see `granite-switch/app/adapters.py`.
 
 ## Traces
 

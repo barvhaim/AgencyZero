@@ -23,6 +23,7 @@ services:
     init: true
     environment:
       HF_TOKEN: ${HF_TOKEN:?set in .env (a token that can call the Granite Switch endpoint)}
+      GRANITE_ENDPOINT: ${GRANITE_ENDPOINT:-https://6ae0d355a780ebab08c36ba1.endpoints.huggingface.cloud/v1}
       DECISION_SERVICE_TOKEN: ${DECISION_SERVICE_TOKEN:?set in .env (openssl rand -hex 32)}
       DECISION_READ_TOKEN: ${DECISION_READ_TOKEN:?set in .env (openssl rand -hex 32)}
       DECISION_LOG_FILE: /logs/decisions.jsonl
