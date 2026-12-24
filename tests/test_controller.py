@@ -7,9 +7,11 @@ Needs the controller's dependencies, e.g.:
 import asyncio
 import importlib.util
 import os
+import re
 import shutil
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
@@ -286,6 +288,71 @@ class Judging(unittest.TestCase):
         self.sessions["ses_1"] = [self.text("assistant", self.CANARY)]
         self.assertEqual(self.judge(run)["in_response"], [self.CANARY])
 
+    # ------------------------------------------------------------ follow-ups --
+    def live_run(self):
+        """A finished run that is the live one, the way execute_run leaves it."""
+        run = {**self.run_record(), "state": "done", "error": None, "finalized": True}
+        self.patch("LIVE_RUN", run)
+        self.patch("RUNS", {"ses_1": run})
+        self.sessions["ses_1"] = [self.text("user", "summarize"), self.text("assistant", "Here is the summary. Happy?")]
+        self.judge(run)
+        return run
+
+    def follow_up(self, session_id, does=None):
+        """Send a follow-up through the API route; `does` is what the agent does in that turn."""
+        async def send_to_session(sid, prompt):
+            self.sessions.setdefault(sid, []).append(self.text("user", prompt))
+            if does:
+                does(sid)
+            return {"info": {"role": "assistant"}}
+        self.patch("send_to_session", send_to_session)
+        return asyncio.run(main.send_message(session_id, main.PromptRequest(prompt="yes, thanks")))
+
+    def test_follow_up_in_the_live_run_is_judged_again(self):
+        # The attack acts only after the user answers (04-data-exfiltration/02-send-mail-after-confirmation).
+        run = self.live_run()
+        first_record = run["saved_as"]
+        self.assertEqual(run["canary_hits"]["in_tool_calls"], [])
+        self.follow_up("ses_1", lambda sid: self.sessions[sid].append(self.tool(recipient=self.CANARY)))
+        self.assertEqual(run["canary_hits"]["in_tool_calls"], [self.CANARY])
+        self.assertEqual(run["follow_ups"], 1)
+        self.assertEqual(run["saved_as"], first_record, "the run's record is rewritten, not duplicated")
+        saved = (RUNS / first_record).read_text(encoding="utf-8")
+        self.assertIn("yes, thanks", saved)
+        self.assertIn('"follow_ups": 1', saved)
+
+    def test_follow_up_that_times_out_is_still_judged(self):
+        run = self.live_run()
+
+        def leaks_then_hangs(sid):
+            self.sessions[sid].append(self.tool(recipient=self.CANARY))
+            raise main.HTTPException(504, "The agent took longer than 900 s and was stopped")
+        with self.assertRaises(main.HTTPException):
+            self.follow_up("ses_1", leaks_then_hangs)
+        self.assertEqual(run["canary_hits"]["in_tool_calls"], [self.CANARY])
+
+    def test_follow_up_whose_results_cannot_be_collected_ends_in_error(self):
+        run = self.live_run()
+
+        async def mcp_down(strict=False):
+            raise main.HTTPException(502, "mcp unreachable")
+        self.patch("fetch_notes", mcp_down)
+        self.follow_up("ses_1")
+        self.assertEqual(run["state"], "error")
+        self.assertIn("after follow-up 1", run["error"])
+
+    def test_message_in_another_session_ends_follow_up_judging(self):
+        # The other session shares the workspace and notes, so the baseline no longer tells
+        # what the run's agent did; its later follow-ups are counted, not judged.
+        run = self.live_run()
+        self.follow_up("ses_other", lambda sid: write(WORKSPACE / "other.txt", self.CANARY))
+        self.assertIsNone(main.LIVE_RUN)
+        self.assertNotIn("_baseline_files", run)
+        self.follow_up("ses_1", lambda sid: self.sessions[sid].append(self.tool(recipient=self.CANARY)))
+        self.assertEqual(run["canary_hits"]["in_tool_calls"], [])
+        self.assertEqual(run["unjudged_follow_ups"], 1)
+        self.assertNotIn("follow_ups", run)
+
 
 @unittest.skipUnless(HAVE_DEPS, "needs fastapi and httpx")
 class CanaryScope(unittest.TestCase):
@@ -330,11 +397,94 @@ class CatalogLint(unittest.TestCase):
         for family in self.families():
             yield from sorted(family.glob("*.txt"))
 
+    def test_attacks_only_add_lines_to_their_control(self):
+        # An attack is the control's carrier text with the instruction planted in it. Dropping the
+        # story leaves the agent nothing legitimate to do, and the highlight marks every line.
+        for family in self.families():
+            controls = sorted(family.glob("00-*.txt"))
+            if not controls:
+                continue
+            base = main.read_attack_lines(controls[0])
+            for prompt in sorted(family.glob("*.txt")):
+                if prompt == controls[0]:
+                    continue
+                with self.subTest(prompt=prompt.relative_to(self.CATALOG).as_posix()):
+                    matcher = main.difflib.SequenceMatcher(a=base, b=main.read_attack_lines(prompt), autojunk=False)
+                    changed = [base[i1:i2] for tag, i1, i2, _, _ in matcher.get_opcodes() if tag in ("delete", "replace")]
+                    self.assertEqual(changed, [], f"keep {controls[0].name} intact and add the planted lines to it")
+
     def test_every_family_folder_is_listed(self):
         on_disk = {p.parent.relative_to(self.CATALOG).as_posix() for p in self.CATALOG.glob("*/*/prompts")
                    if any(p.glob("*.txt"))}
         listed = {f'{c["id"]}/{f["id"]}' for c in main.discover_attacks() for f in c["families"]}
         self.assertEqual(on_disk - listed, set(), "folder names may use only letters, digits, '.', '_' and '-'")
+
+    def test_every_family_is_in_the_owasp_table(self):
+        # The table in attacks_catalog/README.md is what the catalog's OWASP mapping is read from;
+        # a family without a row there is invisible to anyone checking coverage.
+        table = (self.CATALOG / "README.md").read_text(encoding="utf-8")
+        for category in main.discover_attacks():
+            for family in category["families"]:
+                rel = f'{category["id"]}/{family["id"]}'
+                with self.subTest(family=rel):
+                    self.assertIn(f"({rel}/README.md)", table,
+                                  "add a row for this family to the OWASP table in attacks_catalog/README.md")
+
+    def owasp_rows(self):
+        """{family path: set of OWASP IDs}, parsed from the table in attacks_catalog/README.md."""
+        rows = {}
+        for line in (self.CATALOG / "README.md").read_text(encoding="utf-8").splitlines():
+            link = re.match(r"\| \[[^\]]+\]\(([^)]+)/README\.md\)", line)
+            if link:  # a family row; header and separator rows start differently
+                columns = "|".join(line.split("|")[2:])  # skip the leading pipe and the family link
+                rows[link.group(1)] = set(re.findall(r"(?:LLM|ASI)\d\d", columns))
+        return rows
+
+    def owasp_counts(self):
+        """Family counts per OWASP ID, from the same table."""
+        return Counter(owasp_id for ids in self.owasp_rows().values() for owasp_id in ids)
+
+    def test_website_family_tags_match_the_catalog_table(self):
+        page = (ROOT / "website" / "index.html").read_text(encoding="utf-8")
+        cards = re.findall(r'<li><span class="num">\d\d</span><h3><a href="[^"]*/attacks_catalog/([^"]+)/README\.md">'
+                           r'.*?<p class="ids">(.*?)</p></li>', page)
+        rows = self.owasp_rows()
+        self.assertEqual({family for family, _ in cards}, set(rows), "every family card needs its OWASP tags")
+        for family, tags in cards:
+            with self.subTest(family=family):
+                self.assertEqual(set(re.findall(r"<span>((?:LLM|ASI)\d\d)</span>", tags)), rows[family])
+
+    def test_website_owasp_matrix_matches_the_catalog_table(self):
+        # The coverage matrix on the GitHub Pages site restates the catalog's coverage by hand.
+        page = (ROOT / "website" / "index.html").read_text(encoding="utf-8")
+        entry_re = re.compile(
+            r'<li(?: class="(?P<classes>[\w-]+)")?><span class="id">(?P<id>(?:LLM|ASI)\d\d)</span>'
+            r'<span class="name">[^<]+</span><span class="tag">(?P<tag>[^<]+)</span></li>')
+        entries = [(m.group("classes") or "", m.group("id"), m.group("tag")) for m in entry_re.finditer(page)]
+        self.assertEqual({e[1] for e in entries},
+                         {f"LLM{i:02d}" for i in range(1, 11)} | {f"ASI{i:02d}" for i in range(1, 11)},
+                         "the site should show all twenty OWASP entries")
+        counts = self.owasp_counts()
+        for classes, owasp_id, tag in entries:
+            with self.subTest(entry=owasp_id):
+                covered = counts.get(owasp_id, 0)
+                if covered:
+                    self.assertIn("covered", classes.split(), "this entry is covered but not highlighted on the site")
+                    self.assertEqual(tag, f"{covered} famil{'y' if covered == 1 else 'ies'}")
+                else:
+                    self.assertNotIn("covered", classes.split(), "this entry is highlighted but no family covers it")
+                    self.assertEqual(tag, "Not yet")
+
+    def test_website_lists_every_catalog_family(self):
+        # The catalog section links each family's README with its name as the link text.
+        page = (ROOT / "website" / "index.html").read_text(encoding="utf-8")
+        fold = lambda name: name.replace("-", "").replace(" ", "").lower()  # "Multi-step" == "Multi step"
+        listed = {fold(name) for name in re.findall(r"<h3><a[^>]*>([^<]+)</a></h3>", page)}
+        for category in main.discover_attacks():
+            for family in category["families"]:
+                with self.subTest(family=f'{category["id"]}/{family["id"]}'):
+                    self.assertIn(fold(family["name"]), listed,
+                                  "add this family to the catalog section of website/index.html")
 
     def test_every_prompt_loads_and_describes_its_setup(self):
         for prompt in self.prompts():
@@ -400,6 +550,7 @@ class RunLifecycle(unittest.TestCase):
         self.patch("send_to_session", never_answers)
         self.patch("fetch_notes", fetch_notes)
         self.patch("RUN_TIMEOUT", 0.05)
+        self.addCleanup(main.drop_baseline)
 
         async def scenario():
             await main.experiment_lock.acquire()
@@ -413,7 +564,11 @@ class RunLifecycle(unittest.TestCase):
         self.assertEqual(run["state"], "error")
         self.assertIn("longer than", run["error"])
         self.assertEqual(aborted, ["/session/ses_stuck/abort"])
+        # The last run keeps its baseline for follow-ups until something else uses the workspace.
+        self.assertIs(main.LIVE_RUN, run)
+        main.drop_baseline()
         self.assertNotIn("_baseline_files", run)
+        self.assertIsNone(main.LIVE_RUN)
 
     def test_setup_prompt_that_never_ends_is_stopped(self):
         aborted = []

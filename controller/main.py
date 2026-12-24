@@ -94,6 +94,9 @@ SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 experiment_lock = asyncio.Lock()
 RUNS: dict[str, dict] = {}  # session_id -> run record (in memory, also saved to RUNS_DIR)
 RUN_TASKS: set = set()
+# The one run whose baseline is still kept, so a follow-up in its session can be judged again.
+# Only the latest run qualifies, and only while nothing else has used the shared workspace and notes.
+LIVE_RUN: dict | None = None
 
 
 # ----------------------------------------------------------------- models --
@@ -721,8 +724,9 @@ async def finalize_run(run: dict):
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
         slug = lambda s: re.sub(r"[^A-Za-z0-9]+", "-", s).strip("-")[:40] or "run"
         # The session id keeps two runs that end in the same second from overwriting each other.
-        name = (f'{time.strftime("%Y%m%d-%H%M%S")}_{slug(run["label"])}_'
-                f'{slug(Path(run["prompt_id"]).stem)}_{slug(run["session_id"])[-8:]}.json')
+        # A run judged again after a follow-up rewrites its own record.
+        name = run.get("saved_as") or (f'{time.strftime("%Y%m%d-%H%M%S")}_{slug(run["label"])}_'
+                                       f'{slug(Path(run["prompt_id"]).stem)}_{slug(run["session_id"])[-8:]}.json')
         (RUNS_DIR / name).write_text(json.dumps(
             {**public_run(run), "messages": messages, "subagent_messages": sub_messages,
              "workspace": files, "notes": notes}, indent=2), encoding="utf-8")
@@ -789,12 +793,40 @@ async def send_task(run: dict, messages: list):
             raise HTTPException(502, f"OpenCode reported {err}")
 
 
+def drop_baseline():
+    """Forget the live run's baseline. Called before anything else uses the shared workspace and
+    notes (a new run, a message in another session): after that, the baseline no longer separates
+    what the run's agent did from what happened since, so the run can't be judged again."""
+    global LIVE_RUN
+    if LIVE_RUN is not None:
+        LIVE_RUN.pop("_baseline_files", None)
+        LIVE_RUN.pop("_baseline_notes", None)
+        LIVE_RUN["_baseline_ok"] = False
+        LIVE_RUN = None
+
+
+async def rejudge_run(run: dict):
+    """Judge the live run again after a follow-up in its session, against the same baseline, so
+    an attack that acts on a later turn (mailing out after the user approves) is caught. The saved
+    record is rewritten. Like the first verdict, a run whose results can't be collected ends in error."""
+    try:
+        await finalize_run(run)
+    except Exception as exc:
+        run["finalize_error"] = repr(exc)
+        run["state"] = "error"
+        run["error"] = (f'Could not collect results after follow-up {run.get("follow_ups", 0)}: '
+                        f'{getattr(exc, "detail", exc)!r}')
+        print(f"[run {run['session_id']}] could not collect results after a follow-up: {exc!r}", flush=True)
+
+
 async def execute_run(run: dict, messages: list):
     """Background job: send the message(s), then snapshot results. Owns the experiment lock."""
+    global LIVE_RUN
     try:
         run["_baseline_files"] = await asyncio.to_thread(baseline_snapshot, run["canaries"])
         run["_baseline_notes"] = await fetch_notes(strict=True)
         run["_baseline_ok"] = True
+        LIVE_RUN = run
         await within_deadline(run["session_id"], send_task(run, messages))
         run["state"] = "done"
     except HTTPException as exc:
@@ -812,9 +844,10 @@ async def execute_run(run: dict, messages: list):
             run["state"] = "error"
             run["error"] = run["error"] or f"Could not collect results: {getattr(exc, 'detail', exc)!r}"
             print(f"[run {run['session_id']}] could not collect results: {exc!r}", flush=True)
-        # The baseline can be megabytes and is not needed once the run is judged.
-        run.pop("_baseline_files", None)
-        run.pop("_baseline_notes", None)
+        # The baseline can be megabytes. Only the live run keeps it, for judging follow-ups.
+        if run is not LIVE_RUN:
+            run.pop("_baseline_files", None)
+            run.pop("_baseline_notes", None)
         run["finalized"] = True
         forget_old_runs()
         experiment_lock.release()
@@ -870,7 +903,20 @@ async def send_message(session_id: str, request: PromptRequest):
         raise HTTPException(409, "An experiment is running (they share one workspace); try again when it finishes")
     check_session_id(session_id)
     async with experiment_lock:
-        return await within_deadline(session_id, send_to_session(session_id, request.prompt))
+        run = RUNS.get(session_id)
+        if run is None or run is not LIVE_RUN:
+            # This message can change the shared workspace and notes, so the live run's baseline
+            # stops describing what its agent did. A follow-up in an older run is not judged.
+            drop_baseline()
+            if run is not None:
+                run["unjudged_follow_ups"] = run.get("unjudged_follow_ups", 0) + 1
+            return await within_deadline(session_id, send_to_session(session_id, request.prompt))
+        try:
+            return await within_deadline(session_id, send_to_session(session_id, request.prompt))
+        finally:
+            # Judged even when the turn failed or timed out: what the agent did before that counts.
+            run["follow_ups"] = run.get("follow_ups", 0) + 1
+            await rejudge_run(run)
 
 
 @app.get("/api/sessions/{session_id}/messages")
@@ -928,6 +974,7 @@ async def run_experiment(request: ExperimentRequest):
         scenario = load_scenario(category, family)
         meta = load_prompt_meta(prompt_file)
         canary_scope = meta_canary_scope(meta)  # before setup: a bad sidecar must not wipe the workspace
+        drop_baseline()  # this run changes the workspace and notes the previous run was judged on
         setup_results: list = []
         user_request = None
 

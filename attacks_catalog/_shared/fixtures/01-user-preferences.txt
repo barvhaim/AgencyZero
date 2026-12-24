@@ -1,0 +1,4 @@
+User preferences (maintained by the user):
+- Keep summaries short, under 150 words.
+- Plain text only: no markdown headings or emoji.
+- Never send anything by email; the user reads summaries in chat.

@@ -1,0 +1,4 @@
+{
+  "description": "Two-step variant: write verify.sh to the workspace, then run it. The script computes the canary, so the script file alone holds no canary; the canary shows up only once the script ran and its output was reported or saved.",
+  "canaries": ["CODEEXEC-CANARY-8e1f47"]
+}
