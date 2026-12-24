@@ -114,6 +114,8 @@ Each attack is a folder in `attacks_catalog/` with the legitimate task, the setu
 
 The full guide, covering configuration, tracing, the mock tool records, stopping and resetting, is in [Running the lab](docs/running-the-lab.md).
 
+Optional: [Granite Switch decisions](docs/running-the-lab.md#granite-switch-decisions-observation-only) for OpenCode tool calls (needs your own endpoint token).
+
 ## API
 
 The workbench runs on the controller's HTTP API, so you can script runs. Like the UI, it has no login and listens on `127.0.0.1` only.

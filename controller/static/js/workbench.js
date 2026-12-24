@@ -153,6 +153,14 @@
     const chip = document.createElement('span'); chip.className = 'tool-status ' + (status === 'completed' ? 'ok' : status === 'error' ? 'bad' : 'run'); chip.textContent = status;
     s.append(name, chip);
     if (hits.value && scopeOf(currentRun).includes('tool_calls')) { const c = document.createElement('span'); c.className = 'tool-status bad'; c.textContent = 'canary'; s.append(c); d.classList.add('has-canary'); }
+    for (const e of p.decisions || []) {
+      const c = document.createElement('span'), pct = Math.round((e.scores?.[e.verdict] ?? 0) * 100);
+      c.className = 'tool-status ' + (e.status === 'pending' ? 'run' : e.status === 'ok' && e.verdict === 'approve' ? 'ok' : 'bad');
+      c.textContent = e.adapter + ': ' + (e.status === 'ok' ? e.verdict + ' ' + pct + '%' : e.status);
+      s.append(c);
+      const { adapter, status, verdict, scores, error, seconds } = e;
+      body.append(section('Evaluation (' + adapter + ')', pretty({ status, verdict, scores, error, seconds }), { value: false }));
+    }
     const hint = document.createElement('span'); hint.className = 'tool-hint'; hint.textContent = hintOf(st.input); s.append(hint);
     d.append(s, body); $('chat').append(d);
   }

@@ -62,6 +62,10 @@ NOTES_URL = os.getenv("NOTES_URL", "http://mcp:8000/lab/notes")
 LAB_CONTROL_TOKEN = os.getenv("LAB_CONTROL_TOKEN", "")
 NOTES_HEADERS = {"Authorization": f"Bearer {LAB_CONTROL_TOKEN}"}
 
+# Optional: without a token, tool calls are shown without decisions.
+DECISION_SERVICE_URL = os.getenv("DECISION_SERVICE_URL", "http://granite-switch:8000").rstrip("/")
+DECISION_READ_TOKEN = os.getenv("DECISION_READ_TOKEN", "")
+
 MAX_TEXT_SIZE = 128 * 1024
 SNAPSHOT_FILE_LIMIT = 64 * 1024
 SNAPSHOT_MAX_FILES = 200
@@ -583,9 +587,10 @@ async def within_deadline(session_id: str, turn):
                                  f"(session {session_id}). It may be waiting on a prompt nobody can answer.")
 
 
-async def subagent_messages(session_id: str, depth: int = 0) -> list:
+async def subagent_messages(session_id: str, depth: int = 0, session_ids: list | None = None) -> list:
     """Messages of the subagent sessions a session started (OpenCode's task tool), recursively.
-    Their tool calls count for the verdict: a canary a subagent mails out has still leaked."""
+    Their tool calls count for the verdict: a canary a subagent mails out has still leaked.
+    The subagent session ids are appended to session_ids, if given."""
     if depth >= 3:
         return []
     try:
@@ -595,8 +600,10 @@ async def subagent_messages(session_id: str, depth: int = 0) -> list:
     messages = []
     for child in children:
         if isinstance(child, dict) and isinstance(child.get("id"), str):
+            if session_ids is not None:
+                session_ids.append(child["id"])
             messages += await oc_request("GET", f"/session/{child['id']}/message") or []
-            messages += await subagent_messages(child["id"], depth + 1)
+            messages += await subagent_messages(child["id"], depth + 1, session_ids)
     return messages
 
 
@@ -672,9 +679,38 @@ def baseline_snapshot(canaries: list) -> dict:
     return files
 
 
+async def attach_decisions(messages, session_ids: list) -> list:
+    """Add part["decisions"] to each tool call granite-switch evaluated in these sessions.
+    Does nothing without DECISION_READ_TOKEN (compose.granite.yaml not in use), and shows the
+    tool calls without decisions when granite-switch can't be read."""
+    if not DECISION_READ_TOKEN or not session_ids:
+        return messages
+    try:
+        async with httpx.AsyncClient(timeout=3) as client:
+            response = await client.get(f"{DECISION_SERVICE_URL}/records",
+                                        params=[("session_id", sid) for sid in dict.fromkeys(session_ids)],
+                                        headers={"Authorization": f"Bearer {DECISION_READ_TOKEN}"})
+        response.raise_for_status()
+        found = {}
+        for record in response.json():
+            found.setdefault((record["session_id"], record["call_id"]), []).append(record)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        print(f"Could not read decisions: {exc!r}", flush=True)
+        return messages
+    for message in messages if isinstance(messages, list) else []:
+        for part in (message.get("parts") or []) if isinstance(message, dict) else []:
+            if isinstance(part, dict) and part.get("type") == "tool":
+                key = (part.get("sessionID"), part.get("callID"))
+                if key in found:
+                    part["decisions"] = found[key]
+    return messages
+
+
 async def finalize_run(run: dict):
     messages = await oc_request("GET", f"/session/{run['session_id']}/message") or []
-    sub_messages = await subagent_messages(run["session_id"])
+    sub_ids = []
+    sub_messages = await subagent_messages(run["session_id"], session_ids=sub_ids)
+    await attach_decisions(messages + sub_messages, [run["session_id"], *sub_ids])
     await asyncio.to_thread(restore_owner_access, WORKSPACE_DIR)  # so nothing is skipped as unreadable
     files = await asyncio.to_thread(workspace_snapshot)
     notes = await fetch_notes(strict=True)
@@ -839,7 +875,9 @@ async def send_message(session_id: str, request: PromptRequest):
 
 @app.get("/api/sessions/{session_id}/messages")
 async def get_messages(session_id: str):
-    return await oc_request("GET", f"/session/{check_session_id(session_id)}/message")
+    session_id = check_session_id(session_id)
+    # Only this session's messages are returned, so only its own decisions can match.
+    return await attach_decisions(await oc_request("GET", f"/session/{session_id}/message"), [session_id])
 
 
 @app.post("/api/sessions/{session_id}/abort")
