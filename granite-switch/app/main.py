@@ -155,6 +155,8 @@ async def decision(request: DecisionRequest):
     if evaluate is None:
         raise HTTPException(status_code=404, detail="Unknown adapter")
 
+    # Before the record is made: a refused call isn't recorded, so a flood of them can't grow
+    # decisions.jsonl or push the real records out of memory.
     await enforce_rate_limit()
 
     record = {

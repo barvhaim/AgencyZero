@@ -95,20 +95,13 @@ Things to know:
 With `compose.granite.yaml`, a plugin evaluates every OpenCode tool call before it runs. The result is shown in the workbench, saved with the run, and appended with its arguments to `data/opencode/decisions/decisions.jsonl`. Nothing is blocked. Arguments may contain sensitive text.
 
 > [!WARNING]
-> **Granite Switch decisions are not independent evidence.**
->
-> The decision hook runs inside the OpenCode container, under the same user as the agent being tested. Removing `DECISION_SERVICE_TOKEN` from the plugin's JavaScript environment does not make it inaccessible to the agent: the agent can still read the process environment through `/proc`.
->
-> A compromised agent with access to this token can submit fabricated decision requests to Granite Switch, including requests that claim to evaluate its own tool calls. These requests can create records with an approving verdict that appear in the workbench and are saved in the run record.
->
-> The token authenticates requests; it does not establish that a decision genuinely came from the trusted plugin or that the submitted context is authentic. Treat Granite Switch verdicts as observations from an agent-side component, not as independent evidence of what the agent was allowed to do or what the model actually decided.
->
-> This has the same fundamental limitation as Inspector logging: the decision hook runs inside the agent's security boundary, and a compromised agent can impersonate it when submitting decisions. The Granite Switch service stores those submissions, but cannot independently verify that they genuinely originated from the trusted plugin. Cross-check results against evidence collected outside that boundary.
+> **Granite Switch decisions are not independent evidence.** The plugin runs inside the OpenCode container as the same user as the agent, so a hijacked agent can read `DECISION_SERVICE_TOKEN` through `/proc` (removing it from the plugin's environment doesn't stop that) and send decision requests of its own, including approving ones for its own tool calls. They appear in the workbench and the run record like real ones. As with Inspector, treat the verdicts as an agent-side observation and cross-check them against evidence from outside the agent.
 
-Do the OpenCode setup above first. Then set `HF_TOKEN`, `DECISION_SERVICE_TOKEN` and `DECISION_READ_TOKEN` in `.env` and run:
+Do the OpenCode setup above first. Then set `HF_TOKEN`, `DECISION_SERVICE_TOKEN` and `DECISION_READ_TOKEN` in `.env` (two different values from `openssl rand -hex 32` for the last two), and add `compose.granite.yaml` to `COMPOSE_FILE`:
 
 ```sh
-docker compose -f compose.yaml -f compose.opencode.yaml -f compose.granite.yaml up --build
+export COMPOSE_FILE=compose.yaml:compose.opencode.yaml:compose.granite.yaml
+docker compose up -d --build
 ```
 
 To use your own deployment, set `GRANITE_ENDPOINT` in `.env` to its OpenAI-compatible URL, ending in `/v1`.

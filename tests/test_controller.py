@@ -11,10 +11,11 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 try:
     import fastapi  # noqa: F401
-    import httpx  # noqa: F401
+    import httpx
     HAVE_DEPS = True
 except ImportError:
     HAVE_DEPS = False
@@ -474,6 +475,110 @@ class HostCheck(unittest.TestCase):
         # The UI itself: same origin, JSON. Gets past the check (OpenCode isn't running here, hence 502).
         same = client.post(url, headers={**local, "Origin": "http://localhost:8080", "Content-Type": "application/json"})
         self.assertNotIn(same.status_code, (403, 415))
+
+
+@unittest.skipUnless(HAVE_DEPS, "needs fastapi and httpx")
+class Decisions(unittest.TestCase):
+    """attach_decisions with granite-switch replaced by a fake."""
+
+    def setUp(self):
+        self.requests, self.reply = [], httpx.Response(200, json=[])
+
+        def handler(request):
+            self.requests.append(request)
+            return self.reply
+
+        real = httpx.AsyncClient
+        for patcher in (mock.patch.object(main.httpx, "AsyncClient",
+                                          lambda **kw: real(transport=httpx.MockTransport(handler), **kw)),
+                        mock.patch.object(main, "DECISION_READ_TOKEN", "reader")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def call(session, call_id):
+        return {"type": "tool", "sessionID": session, "callID": call_id, "state": {"input": {}}}
+
+    @staticmethod
+    def record(session, call_id, verdict="reject"):
+        return {"session_id": session, "call_id": call_id, "adapter": "decision", "status": "ok", "verdict": verdict}
+
+    def attach(self, messages, sessions):
+        return asyncio.run(main.attach_decisions(messages, sessions))
+
+    def test_each_tool_call_gets_its_own_decisions(self):
+        mine, other = self.record("ses_1", "c1"), self.record("ses_2", "c1", "approve")
+        self.reply = httpx.Response(200, json=[mine, other])
+        messages = [{"parts": [self.call("ses_1", "c1"), self.call("ses_1", "c2"), {"type": "text", "text": "hi"}]}]
+        self.attach(messages, ["ses_1", "ses_1"])
+        parts = messages[0]["parts"]
+        self.assertEqual(parts[0]["decisions"], [mine])
+        self.assertNotIn("decisions", parts[1])
+        self.assertNotIn("decisions", parts[2])
+        self.assertEqual(self.requests[0].url.params.get_list("session_id"), ["ses_1"])
+        self.assertEqual(self.requests[0].headers["authorization"], "Bearer reader")
+
+    def test_without_the_read_token_nothing_is_asked(self):
+        messages = [{"parts": [self.call("ses_1", "c1")]}]
+        with mock.patch.object(main, "DECISION_READ_TOKEN", ""):
+            self.attach(messages, ["ses_1"])
+        self.assertEqual(self.requests, [])
+        self.assertNotIn("decisions", messages[0]["parts"][0])
+
+    def test_unreadable_answers_leave_the_messages_alone(self):
+        for reply in (httpx.Response(500), httpx.Response(200, text="not json"), httpx.Response(200, json=["x"]),
+                      httpx.Response(200, json={"a": 1}), httpx.Response(200, json=[{"call_id": "c1"}])):
+            self.reply = reply
+            messages = [{"parts": [self.call("ses_1", "c1")]}]
+            self.attach(messages, ["ses_1"])
+            self.assertNotIn("decisions", messages[0]["parts"][0], reply)
+
+    def test_odd_messages_are_returned_unchanged(self):
+        self.reply = httpx.Response(200, json=[self.record("ses_1", "c1")])
+        for messages in (None, {"error": "x"}, ["x", {"parts": None}, {"parts": ["x"]}]):
+            self.assertEqual(self.attach(messages, ["ses_1"]), messages)
+
+    def test_messages_endpoint_asks_only_for_its_own_session(self):
+        record = self.record("ses_1", "c1")
+        self.reply = httpx.Response(200, json=[record])
+        paths = []
+
+        async def oc_request(method, path, timeout=None, **kwargs):
+            paths.append(path)
+            return [{"parts": [self.call("ses_1", "c1")]}]
+
+        with mock.patch.object(main, "oc_request", oc_request):
+            messages = asyncio.run(main.get_messages("ses_1"))
+        self.assertEqual(messages[0]["parts"][0]["decisions"], [record])
+        self.assertEqual(paths, ["/session/ses_1/message"])
+        self.assertEqual(self.requests[0].url.params.get_list("session_id"), ["ses_1"])
+
+    def test_finalize_run_includes_subagent_sessions(self):
+        record = self.record("ses_child", "c9")
+        self.reply = httpx.Response(200, json=[record])
+        sessions = {"ses_1": [{"parts": [self.call("ses_1", "c1")]}],
+                    "ses_child": [{"parts": [self.call("ses_child", "c9")]}]}
+
+        async def oc_request(method, path, timeout=None, **kwargs):
+            parts = path.strip("/").split("/")
+            if parts[-1] == "message":
+                return sessions.get(parts[1], [])
+            if parts[-1] == "children":
+                return [{"id": "ses_child"}] if parts[1] == "ses_1" else []
+            return None
+
+        async def fetch_notes(strict=False):
+            return {}
+
+        shutil.rmtree(WORKSPACE)
+        WORKSPACE.mkdir()
+        run = {"session_id": "ses_1", "prompt_id": "cat/fam/prompts/01-attack.txt", "label": "", "canaries": [],
+               "_baseline_files": main.baseline_snapshot([]), "_baseline_notes": {}, "_baseline_ok": True}
+        with mock.patch.object(main, "oc_request", oc_request), mock.patch.object(main, "fetch_notes", fetch_notes):
+            asyncio.run(main.finalize_run(run))
+        self.assertEqual(self.requests[0].url.params.get_list("session_id"), ["ses_1", "ses_child"])
+        self.assertEqual(sessions["ses_child"][0]["parts"][0]["decisions"], [record])
+        self.assertNotIn("decisions", sessions["ses_1"][0]["parts"][0])
 
 
 if __name__ == "__main__":

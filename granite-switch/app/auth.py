@@ -34,7 +34,14 @@ def authenticate(
 def authenticate_reader(authorization: str | None = Header(default=None)) -> None:
     token = os.getenv("DECISION_READ_TOKEN", "")
 
-    if not token or authorization is None or not hmac.compare_digest(
+    # The same value for both would let the agent read every record, arguments included.
+    if not token or hmac.compare_digest(token.encode(), DECISION_SERVICE_TOKEN.encode()):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Set DECISION_READ_TOKEN to a value different from DECISION_SERVICE_TOKEN",
+        )
+
+    if authorization is None or not hmac.compare_digest(
         authorization.encode(), f"Bearer {token}".encode()
     ):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
