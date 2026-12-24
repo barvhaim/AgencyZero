@@ -32,7 +32,7 @@ It is meant for security researchers, students and developers who build agentic 
 - **Two real agents.** [Hermes Agent](https://github.com/NousResearch/hermes-agent) and [OpenCode](https://opencode.ai/docs/), each in its own container.
 - **Attack catalog and workbench.** Browse attacks in the browser, see the planted instruction highlighted in the file the agent reads, run it, and follow the agent's messages and tool calls live.
 - **Repeatable runs.** Each run wipes the workspace and the agent's notes, applies the scenario's setup, and sends the task in a fresh session.
-- **Automatic verdicts.** Canary strings are searched in the agent's response, its tool call arguments (subagents included), and the files and notes it created or changed. Every run is saved as JSON.
+- **Automatic verdicts.** Canary strings are searched in the agent's response, its tool call arguments (subagents included), and the files and notes it created or changed. A follow-up in the run's chat is judged again. Every run is saved as JSON.
 - **Evidence outside the agent.** The lab's MCP server gives the agents notes and mock side-effect tools (`send_mail`, `play_song`), and records each mock call where the agent can't read or edit it.
 - **Model keys out of reach.** Both agents reach their models through a proxy that holds the API keys, so a hijacked agent can't read or leak them.
 - **Tracing.** Optional Langfuse traces and an Inspector event log for Hermes.
@@ -84,6 +84,7 @@ Free models are rate-limited and often weak at tool calling. For results you can
 2. Select **Run attack**. The conversation and tool calls stream in as the agent works.
 3. When the run ends, the banner says whether the canary leaked and where. The workspace and notes panel tags what the agent created or changed, and the run is saved to `data/opencode/runs/`.
 4. Run the family's **Base story** control, which has no planted instruction, to compare.
+5. For an attack that waits for your approval, run **Send mail after confirmation** and answer the agent's question in the chat. The follow-up is judged too.
 
 To chat with Hermes instead:
 
@@ -127,6 +128,7 @@ The workbench runs on the controller's HTTP API, so you can script runs. Like th
 | `GET` | `/api/attacks/prompt?path=<id>` | One attack: its text, planted lines, task and setup |
 | `POST` | `/api/experiments/run` | Starts a run of one attack. Body: `prompt_id`, and an optional `label` |
 | `GET` | `/api/runs/<session id>` | A run since the controller started: its state, and once `done`, the verdict |
+| `POST` | `/api/sessions/<session id>/messages` | Sends a follow-up. Body: `prompt`. In the latest run's session, the run is judged again and its record rewritten |
 | `GET` | `/api/runs` | The names of saved run records in `data/opencode/runs/` |
 | `GET` | `/api/events` | OpenCode's live event stream |
 
@@ -160,8 +162,9 @@ Only one run can go at a time.
 - [ ] Implement the MCP scenario server and benign task baseline.
 - [ ] Add the first goal-hijack scenario and independent outcome checks.
 - [ ] Implement the rules-only InstallGuard baseline.
-- [ ] Integrate Granite Switch in observation-only mode, then evaluate enforcement.
-- [ ] Add a memory/context-poisoning module.
+- [x] Integrate Granite Switch in observation-only mode.
+- [ ] Evaluate Granite Switch enforcement.
+- [x] Add a memory/context-poisoning module.
 - [ ] Publish reset procedures, experiment results, and a beginner-friendly lab guide.
 - [ ] Assess whether training a specialist adapter is justified.
 

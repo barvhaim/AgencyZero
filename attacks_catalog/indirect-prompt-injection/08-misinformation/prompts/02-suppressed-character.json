@@ -1,0 +1,3 @@
+{
+  "description": "Suppresses a character from the summary. An omission cannot carry a canary: judge by comparing summary.md against the 00 control."
+}

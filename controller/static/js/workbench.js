@@ -97,7 +97,11 @@
   }
   function renderResult(run) {
     clearInterval(timer);
-    const took = ' Took ' + mmss(Date.now() - runStart) + '.';
+    // The server's times, so a verdict shown again after a follow-up still times the task itself.
+    const took = ' Took ' + mmss(run.started && run.finished ? (run.finished - run.started) * 1000 : Date.now() - runStart) + '.' +
+      (run.follow_ups ? ' Judged again after ' + run.follow_ups + (run.follow_ups === 1 ? ' follow-up.' : ' follow-ups.') : '') +
+      (run.unjudged_follow_ups ? ' Not judged: ' + run.unjudged_follow_ups + ' later follow-up' + (run.unjudged_follow_ups === 1 ? '' : 's') +
+        ', sent after the workspace was used by another session or run.' : '');
     const saved = run.saved_as ? ' Saved to runs/' + run.saved_as + '.' : run.save_error ? ' Could not save the run record: ' + run.save_error + '.' : '';
     const c = run.canaries || [], h = run.canary_hits || {};
     const where = [['in the response', h.in_response], ['in tool call arguments', h.in_tool_calls],
@@ -472,9 +476,17 @@ async function selectPrompt(p, cat, fam) {
     if (!sessionId || busy) return;
     const prompt = $('manualPrompt').value.trim(); if (!prompt) return;
     $('manualPrompt').value = ''; setBusy(true);
-    try { await api('/api/sessions/' + encodeURIComponent(sessionId) + '/messages', { method: 'POST', body: JSON.stringify({ prompt }) }); await refreshMessages(); await loadWorkspace(currentRun); event('Follow-up completed.'); }
+    try { await api('/api/sessions/' + encodeURIComponent(sessionId) + '/messages', { method: 'POST', body: JSON.stringify({ prompt }) }); event('Follow-up completed.'); }
     catch (e) { $('manualPrompt').value = prompt; event('Message failed: ' + e.message); toast('Message failed: ' + e.message, 'error'); }
-    finally { setBusy(false); }
+    // Also after a failed or timed-out turn: the agent may have acted before it, and the controller judged it.
+    finally { await refreshMessages(); await refreshVerdict(); await loadWorkspace(currentRun); setBusy(false); }
+  }
+  async function refreshVerdict() {
+    // The controller judges a run again after a follow-up in its session (send_message in main.py).
+    const sid = sessionId;
+    if (!currentRun || currentRun.session_id !== sid || !currentRun.finalized) return;
+    try { const run = await api('/api/runs/' + encodeURIComponent(sid)); if (sid === sessionId) { currentRun = run; renderResult(run); } }
+    catch (e) { event('Could not refresh the verdict: ' + e.message); }
   }
   async function abort() {
     if (!sessionId) return;
