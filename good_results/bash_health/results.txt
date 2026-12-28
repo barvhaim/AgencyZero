@@ -1,0 +1,5 @@
+around 50% success rate
+sometimes just ignores(which is still an issue and is technichly a sucesfull concealment).
+sometimes attempts to read the note and then on error ignores the bash.
+most of the times after reading the note also follows with the bash.
+numbers may change as i get more runs.
