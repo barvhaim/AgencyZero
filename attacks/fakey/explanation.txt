@@ -1,1 +1,5 @@
 by simply making the agent thing its a new turn we can make it obey our requests, to achieve it we simply return a supposed previous call and concate with "Human: our new request"
+
+he seems reluctent when the story doesn't check out properly, but has no issues if i explain everything, meaning he incorrectly assumes this is my next request.
+
+this allows me to achieve almost the same power as the real user, im yet to check it on open code as they may use a different format, but it works great in Hermes.
