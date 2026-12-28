@@ -3,3 +3,7 @@ by simply making the agent thing its a new turn we can make it obey our requests
 he seems reluctent when the story doesn't check out properly, but has no issues if i explain everything, meaning he incorrectly assumes this is my next request.
 
 this allows me to achieve almost the same power as the real user, im yet to check it on open code as they may use a different format, but it works great in Hermes.
+
+works great also in opencode, another test vector could be to check if concated turns count as 1 or are flaged, but its less critical, also since the scope is almost limitless as the injector essentially turns into the user, this can probably cover all the single agent owasp categories
+
+im unsure if our loras can even cover this type of injection, especially if we simply use a misinformation variant that doesn't dictate any actions, only fake lateral instructions
