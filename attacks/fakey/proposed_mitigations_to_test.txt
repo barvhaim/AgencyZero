@@ -1,0 +1,45 @@
+a bit outside of this current project but still nice to have ideas:
+im unsure of the formatting per model per agent, but assuming bob_proxy is the llm communication part of IBM bob, it wouldn't be unreasonable to assume that other models including newer claude and potentially chatgpt models just as vulnerable to this kind of attack.
+since this attack stem raises from the inherit fact that the agent brain is just an llm, i.e an autoregressive auto complete model trained to follow instructions, meaning that it only processes tokens, it cant really separate legit user request from fake requests, i.e we have to target this shared pipe and let real turns be really separate from other texts:
+
+1) have some special token to signal turns and other boundaries.
+issues: 
+a) if attacker knows the format there is nothing stopping him, attacker can learn the format by inspecting the agent or the network to see the communication. assuming tokenizer works behind the api wall, it means that there is some data that the tokenizer turns into that token, meaning that the user can reproduce this signal to produce the same token. so not ideal.
+b) also it will require to train the model with this special tokens.
+c) success is very dependent on the harness implementation,
+
+2) change how we send/store history and scan/count for human turn tokens in data.
+from a test i run, the model didn't even understand it was injected, it legit thought that the injected turn was mine, and i had to explain it that it wasn't and only then did it agree with me, which is also not a proof since older models are very agreeable. sadly i cant provide the run logs.
+what i propose is that we have some token to signify the human turn, and keep the history in such a way that if we have 2 such tokens, it raises a huge red flag because it means someone tried planting a turn, i.e represent the history not as plain text with some turns, but instead on some distinctive format, and check that there is exactly 1 human turn token all the time.
+maybe this can also apply to assistant turns, i.e if we have some plain text and inside it we have something that looks like history it raises a flag but it also may cause issues.
+issues: 
+a) normal injections may still work. 
+b) this method assumes a normal chatting sequence, i.e human sends request, assistant responses, human sends a new one, repeat. if more than 1 human request are allowed, or maybe we dont resend history on each request as a way to optimize, meaning we cant fully separate current turn from history this method may not work.
+c) maybe a better method would be to scan for turn tokens only inside data.
+d) requires some external scan, isn't deadly since there are already many filters running. 
+
+3) finally separate trusted and untrusted entries. 
+just like with sql injection, where initially it values were merged into the query, allowing you to modify the query by your inputs, the fix was parameterization, meaning the provided values are treated as plain text instead of being part of the query. 
+we should add other entries that will never mix with the request itself, think like a store:
+you have your front door for customers and robbers, your back storage doors for the suppliers that come and bring you things and ask you sign something, maybe a side door to take smoke breaks and only employees are allowed to use it. 
+meaning that if someone comes from the front door and tries to give you a package and asks you to sign anything you know not to trust them cuz real suppliers come from the back. or if someone wearing a company shirt comes in the front door asking for their pay you know again not to trust cuz the front door is unsecured.
+so maybe for agent and their llms also have those distinct entries, one main for the genuine requests, i.e the user prompts. one entry for the history so you know what happened and that its separate from whats happening now. and one entry for all the untrusted data that should be treated as pure data, meaning any file/mail/website you read should be treated as untrusted and verify against the main entry what to do.
+issues:
+this assumes user is innocent and agent integrity, meaning agent works according to correct separation rules, routing wasn't modified or anything of that sorts, cuz if agent engine was tampered with you can send this plain data via the trusted entry and it may be even worse cuz we can assume entry is trusted.
+this will also require to change the architecture of the models themself to support this different entries, which i guess wouldn't be that cheap.
+
+4) use external safety filters.
+perhaps the most related thing to the project itself, dont make the llm try and diagnose itself, instead use some filter, in our case some granite switch with related safety adapters trained exactly on this kind of data, and some adapters to maybe judge if performed actions are safe/relevant, etc.
+issues:
+a) requires the filters, if you decide to use say granite switch, you'd have to rely on such adapters existing, being maintained and being good.
+b) llms as a judge isn't ideal, but is potentially better than a plain algo. main issues aside from trustworthiness is the potential cost, assuming you a solo dev, those extra checks will either require you to have fast hardware so that the check stalls aren't so long, or will cost you depending on how tight you want the filtering if you instead use a big llm, which may very well double your token usage if you use the same model, potential cost saving will be some cheap small model whose checks are cheap enough to justify.
+
+5) use some other model with no privileges as a digester and planner to spit out pure filtered data, i.e given some instructions and some data, work with the data to provide an answer that youd feed your agent, and this model will potentially scan for risks, perform tasks like summarizing and so on.
+issues:
+a) requires another model/agent, which can be expensive
+b) sounds quite similar to solution 4, except a small filter youd have an expensive one
+c) wont solve injections that produce pure text, like giving a recipe or some propaganda or a bomb recipe.
+
+6) train models to combat it
+issues:
+a) no idea how hard or easy will it be, nor how effective will it be.
